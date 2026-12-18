@@ -27,10 +27,8 @@ jobs:
 
       - name: Package PSP Game Folder
         run: |
-          mkdir -p dist/ShatteredReaches/assets/models
-          mkdir -p dist/ShatteredReaches/assets/sounds
+          mkdir -p dist/ShatteredReaches
           cp build/EBOOT.PBP dist/ShatteredReaches/EBOOT.PBP
-          cp -r assets/* dist/ShatteredReaches/assets/ 2>/dev/null || true
 
       - name: Upload EBOOT.PBP Artifact
         uses: actions/upload-artifact@v4
