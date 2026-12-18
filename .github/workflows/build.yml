@@ -1,1 +1,39 @@
+name: Build PSP EBOOT.PBP
 
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: pspdev/pspdev:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure with psp-cmake
+        run: |
+          mkdir -p build
+          cd build
+          psp-cmake -DBUILD_PRX=1 -DENC_PRX=1 ..
+
+      - name: Compile EBOOT.PBP
+        run: |
+          cd build
+          make -j$(nproc)
+
+      - name: Package PSP Game Folder
+        run: |
+          mkdir -p dist/ShatteredReaches/assets/models
+          mkdir -p dist/ShatteredReaches/assets/sounds
+          cp build/EBOOT.PBP dist/ShatteredReaches/EBOOT.PBP
+          cp -r assets/* dist/ShatteredReaches/assets/ 2>/dev/null || true
+
+      - name: Upload EBOOT.PBP Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShatteredReaches-PSP
+          path: dist/ShatteredReaches/
