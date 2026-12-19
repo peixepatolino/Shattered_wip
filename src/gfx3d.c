@@ -235,14 +235,28 @@ static void bind_texture(int tex_id) {
 
 void gfx_draw_textured_ground(float cx, float cz, float half_size, float y, int tex_id, uint32_t tint, float uv_rep) {
     bind_texture(tex_id);
-    GuTexVert *v = (GuTexVert *)sceGuGetMemory(6 * sizeof(GuTexVert));
-    v[0] = (GuTexVert){0.0f,   0.0f,   tint, cx - half_size, y, cz - half_size};
-    v[1] = (GuTexVert){uv_rep, 0.0f,   tint, cx + half_size, y, cz - half_size};
-    v[2] = (GuTexVert){uv_rep, uv_rep, tint, cx + half_size, y, cz + half_size};
-    v[3] = (GuTexVert){0.0f,   0.0f,   tint, cx - half_size, y, cz - half_size};
-    v[4] = (GuTexVert){uv_rep, uv_rep, tint, cx + half_size, y, cz + half_size};
-    v[5] = (GuTexVert){0.0f,   uv_rep, tint, cx - half_size, y, cz + half_size};
-    sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 6, 0, v);
+    const int N = 4;
+    float step = (half_size * 2.0f) / (float)N;
+    float uv_step = uv_rep / (float)N;
+    float x0 = cx - half_size;
+    float z0 = cz - half_size;
+    GuTexVert *v = (GuTexVert *)sceGuGetMemory(N * N * 6 * sizeof(GuTexVert));
+    int idx = 0;
+    for (int gz = 0; gz < N; gz++) {
+        for (int gx = 0; gx < N; gx++) {
+            float ax = x0 + gx * step, bx = ax + step;
+            float az = z0 + gz * step, bz = az + step;
+            float u1 = gx * uv_step, u2 = u1 + uv_step;
+            float v1 = gz * uv_step, v2 = v1 + uv_step;
+            v[idx++] = (GuTexVert){u1, v1, tint, ax, y, az};
+            v[idx++] = (GuTexVert){u2, v1, tint, bx, y, az};
+            v[idx++] = (GuTexVert){u2, v2, tint, bx, y, bz};
+            v[idx++] = (GuTexVert){u1, v1, tint, ax, y, az};
+            v[idx++] = (GuTexVert){u2, v2, tint, bx, y, bz};
+            v[idx++] = (GuTexVert){u1, v2, tint, ax, y, bz};
+        }
+    }
+    sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, idx, 0, v);
     sceGuDisable(GU_TEXTURE_2D);
 }
 
@@ -251,19 +265,20 @@ void gfx_draw_ocean(float center_x, float center_z, RegionId reg, float time_sec
         COL_RGB(34, 158, 178), COL_RGB(32, 108, 172), COL_RGB(34, 128, 126), COL_RGB(62, 66, 98)
     };
     bind_texture(0);
-    /* Subdivided 4x4 ocean grid with animated UVs — ZERO Z-fighting stripes! */
-    float span = 640.0f;
-    float step = span / 4.0f;
+    /* Fine 12x12 ocean grid (70-unit tiles) prevents PSP GU guard-band corner clipping */
+    const int N = 12;
+    float step = 70.0f;
+    float span = step * (float)N;
     float x0 = center_x - span * 0.5f;
     float z0 = center_z - span * 0.5f;
     float u_off = time_sec * 0.15f;
     float v_off = time_sec * 0.10f;
     float uv_scale = 0.035f;
 
-    GuTexVert *v = (GuTexVert *)sceGuGetMemory(16 * 6 * sizeof(GuTexVert));
+    GuTexVert *v = (GuTexVert *)sceGuGetMemory(N * N * 6 * sizeof(GuTexVert));
     int idx = 0;
-    for (int gz = 0; gz < 4; gz++) {
-        for (int gx = 0; gx < 4; gx++) {
+    for (int gz = 0; gz < N; gz++) {
+        for (int gx = 0; gx < N; gx++) {
             float ax = x0 + gx * step, bx = ax + step;
             float az = z0 + gz * step, bz = az + step;
             float u1 = ax * uv_scale + u_off, u2 = bx * uv_scale + u_off;

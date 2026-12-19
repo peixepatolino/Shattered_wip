@@ -248,6 +248,29 @@ static void enter_island_on_foot(int isl_id) {
     g_state = STATE_ON_FOOT;
 }
 
+static void handle_player_death(int avoid_island) {
+    /* Lose all carried gold & unsold booty (buried & base-stashed loot stays safe!) */
+    g_player.gold = 0;
+    g_player.unsold_booty = 0;
+    g_player.hp = g_player.max_hp;
+    g_player.ship_hp = g_player.ship_max_hp;
+    g_player.ship_speed = 0.0f;
+    g_player.docked_island = -1;
+
+    /* Pick a DIFFERENT Major Island to respawn at */
+    int resp = rand() % MAX_MAJOR_ISLANDS;
+    if (resp == avoid_island) {
+        resp = (resp + 1) % MAX_MAJOR_ISLANDS;
+    }
+
+    g_player.ship_x = g_islands[resp].x;
+    g_player.ship_y = g_islands[resp].y + g_islands[resp].radius + 28.0f;
+    g_player.ship_angle = -1.57f;
+    g_state = STATE_SAILING;
+    show_toast("YOU DIED! LOST GOLD & BOOTY! RESPAWNED AWAY!");
+    world_save_game();
+}
+
 static void settle_or_use_base(int isl_id) {
     Island *b = &g_islands[isl_id];
     if (b->is_major) return;
@@ -447,11 +470,7 @@ static void update_sailing(float dt) {
                 g_player.ship_hp -= p->damage;
                 p->active = false;
                 if (g_player.ship_hp <= 0) {
-                    int resp = (g_player.home_base_island >= 0) ? g_player.home_base_island : 0;
-                    g_player.ship_x = g_islands[resp].x;
-                    g_player.ship_y = g_islands[resp].y + g_islands[resp].radius + 26.0f;
-                    g_player.ship_hp = g_player.ship_max_hp;
-                    show_toast("SHIP REPAIRED AT HARBOR! BOOTY KEPT!");
+                    handle_player_death(-1);
                 }
             }
         }
@@ -628,10 +647,7 @@ static void update_on_foot(float dt) {
                 f->attack_cd = 1.15f;
                 f->swing_anim = 0.22f;
                 if (g_player.hp <= 0) {
-                    g_player.hp = g_player.max_hp;
-                    g_player.docked_island = -1;
-                    g_state = STATE_SAILING;
-                    show_toast("RETREATED TO SHIP! BOOTY KEPT!");
+                    handle_player_death(g_player.docked_island);
                     return;
                 }
             }
@@ -671,10 +687,7 @@ static void update_on_foot(float dt) {
                 g_player.hp -= p->damage;
                 p->active = false;
                 if (g_player.hp <= 0) {
-                    g_player.hp = g_player.max_hp;
-                    g_player.docked_island = -1;
-                    g_state = STATE_SAILING;
-                    show_toast("RETREATED TO SHIP! BOOTY KEPT!");
+                    handle_player_death(g_player.docked_island);
                     return;
                 }
             }
