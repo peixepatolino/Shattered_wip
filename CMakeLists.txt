@@ -7,6 +7,7 @@ add_executable(${PROJECT_NAME}
     src/main.c
     src/world.c
     src/gfx3d.c
+    src/audio.c
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
@@ -15,6 +16,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     pspdisplay
     pspge
     pspctrl
+    pspaudio
     pspkernel
     m
 )
@@ -26,6 +28,6 @@ if(PSP)
         BACKGROUND_PATH NULL
         PREVIEW_PATH NULL
         TITLE "Shattered Reaches 3D"
-        VERSION 02.00
+        VERSION 04.00
     )
 endif()
