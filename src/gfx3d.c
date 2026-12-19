@@ -29,11 +29,7 @@ static void *g_fbp0 = (void *)0;
 static void *g_fbp1 = (void *)(BUF_WIDTH * SCR_HEIGHT * 4);
 static void *g_zbp  = (void *)(BUF_WIDTH * SCR_HEIGHT * 8);
 
-/* Procedural 64x64 32-bit Textures (16-byte aligned for PSP GE) */
-static uint32_t __attribute__((aligned(16))) g_tex_water[TEX_SZ * TEX_SZ];
-static uint32_t __attribute__((aligned(16))) g_tex_sand[TEX_SZ * TEX_SZ];
-static uint32_t __attribute__((aligned(16))) g_tex_grass[TEX_SZ * TEX_SZ];
-
+static uint32_t __attribute__((aligned(16))) g_textures[TEX_COUNT][TEX_SZ * TEX_SZ];
 static Vec3f g_cam_eye, g_cam_fwd, g_cam_right, g_cam_up;
 
 static const uint8_t FONT5X7[64][5] = {
@@ -67,32 +63,57 @@ static uint32_t shade_col(uint32_t col, float f) {
 }
 
 static void generate_textures(void) {
-    uint32_t rng = 987654321u;
+    uint32_t rng = 13379001u;
     for (int y = 0; y < TEX_SZ; y++) {
         for (int x = 0; x < TEX_SZ; x++) {
-            /* Seamless Water Ripple Texture */
             float fx = (float)x / (float)TEX_SZ * 6.28318f;
             float fy = (float)y / (float)TEX_SZ * 6.28318f;
+            int idx = y * TEX_SZ + x;
+
+            /* 0: Cel-shaded Stylized Water (Wind Waker ripples) */
             float w = sinf(fx * 2.0f + sinf(fy * 2.0f)) * 0.5f + cosf(fy * 3.0f - fx) * 0.5f;
-            int wv = 195 + (int)(w * 42.0f);
-            if (wv > 255) wv = 255;
-            if (wv < 130) wv = 130;
-            g_tex_water[y * TEX_SZ + x] = COL_RGB(wv - 12, wv, wv);
+            int wv = (w > 0.52f) ? 250 : ((w > 0.0f) ? 215 : 175);
+            g_textures[TEX_WATER][idx] = COL_RGB(wv - 10, wv, wv);
 
-            /* Seamless Sand Grain Texture */
+            /* 1: Sand Grain */
             rng = rng * 1664525u + 1013904223u;
-            int n = (int)((rng >> 24) & 31) - 16;
-            int sv = 225 + n;
-            if (sv > 255) sv = 255;
-            g_tex_sand[y * TEX_SZ + x] = COL_RGB(sv, sv - 6, sv - 18);
+            int sn = (int)((rng >> 24) & 31) - 16;
+            int sv = 228 + sn; if (sv > 255) sv = 255;
+            g_textures[TEX_SAND][idx] = COL_RGB(sv, sv - 6, sv - 18);
 
-            /* Seamless Grass/Foliage Texture */
+            /* 2: Stylized Grass */
             rng = rng * 1664525u + 1013904223u;
             int gn = (int)((rng >> 24) & 31) - 16;
-            int gv = 215 + gn + (int)(sinf(fx * 4.0f) * 10.0f);
-            if (gv > 255) gv = 255;
-            if (gv < 140) gv = 140;
-            g_tex_grass[y * TEX_SZ + x] = COL_RGB(gv - 20, gv, gv - 25);
+            int gv = 212 + gn + (((x + y) & 7) == 0 ? 18 : 0); if (gv > 255) gv = 255;
+            g_textures[TEX_GRASS][idx] = COL_RGB(gv - 20, gv, gv - 24);
+
+            /* 3: Ship/House Wood Planks */
+            int plank = ((y % 16) == 0 || (y % 16) == 15) ? 135 : (215 + (int)(sinf(fx * 6.0f + (float)(y / 16)) * 14.0f));
+            if ((x % 32) == 0 && ((y / 16) % 2 == 0)) plank -= 40;
+            g_textures[TEX_WOOD][idx] = COL_RGB(plank, plank - 12, plank - 24);
+
+            /* 4: Woven Ship Sail Canvas with subtle horizontal stitching */
+            int sail = ((y % 16) == 0) ? 185 : (((x + y) & 3) == 0 ? 238 : 248);
+            g_textures[TEX_SAIL][idx] = COL_RGB(sail, sail - 4, sail - 10);
+
+            /* 5: Pirate Coat Fabric Weave + Gold Buttons/Trim */
+            int fab = (((x ^ y) & 3) == 0) ? 205 : 232;
+            if (x >= 29 && x <= 34 && (y % 16) >= 6 && (y % 16) <= 10) fab = 255; /* Center button line */
+            g_textures[TEX_FABRIC][idx] = COL_RGB(fab, fab, fab);
+
+            /* 6: Village Stone / Plaster Wall */
+            int brick_row = y / 12;
+            int bx = (x + (brick_row & 1) * 16) % 32;
+            int by = y % 12;
+            int st = (bx == 0 || by == 0) ? 150 : (225 + (int)((rng >> 25) & 15) - 8);
+            if (st > 255) st = 255;
+            g_textures[TEX_STONE][idx] = COL_RGB(st, st - 4, st - 10);
+
+            /* 7: Terracotta Roof Tiles */
+            int ty = y % 10;
+            int tx = (x + (y / 10) * 6) % 12;
+            int rf = (ty == 0 || tx == 0) ? 140 : (225 - ty * 5);
+            g_textures[TEX_ROOF][idx] = COL_RGB(rf, rf - 8, rf - 8);
         }
     }
     sceKernelDcacheWritebackAll();
@@ -195,23 +216,47 @@ bool gfx_project_to_2d(float wx, float wy, float wz, float *sx, float *sy) {
     return true;
 }
 
+static void bind_texture(int tex_id) {
+    if (tex_id < 0 || tex_id >= TEX_COUNT) {
+        sceGuDisable(GU_TEXTURE_2D);
+        return;
+    }
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+    sceGuTexImage(0, TEX_SZ, TEX_SZ, TEX_SZ, g_textures[tex_id]);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    sceGuTexWrap(GU_REPEAT, GU_REPEAT);
+}
+
 static void draw_tri_3d(Vec3f a, Vec3f b, Vec3f c, uint32_t col) {
     GuVert *v = (GuVert *)sceGuGetMemory(3 * sizeof(GuVert));
-    v[0].color = col; v[0].x = a.x; v[0].y = a.y; v[0].z = a.z;
-    v[1].color = col; v[1].x = b.x; v[1].y = b.y; v[1].z = b.z;
-    v[2].color = col; v[2].x = c.x; v[2].y = c.y; v[2].z = c.z;
+    v[0] = (GuVert){col, a.x, a.y, a.z};
+    v[1] = (GuVert){col, b.x, b.y, b.z};
+    v[2] = (GuVert){col, c.x, c.y, c.z};
     sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 3, 0, v);
 }
 
 static void draw_quad_3d(Vec3f a, Vec3f b, Vec3f c, Vec3f d, uint32_t col) {
     GuVert *v = (GuVert *)sceGuGetMemory(6 * sizeof(GuVert));
-    v[0].color = col; v[0].x = a.x; v[0].y = a.y; v[0].z = a.z;
-    v[1].color = col; v[1].x = b.x; v[1].y = b.y; v[1].z = b.z;
-    v[2].color = col; v[2].x = c.x; v[2].y = c.y; v[2].z = c.z;
-    v[3].color = col; v[3].x = a.x; v[3].y = a.y; v[3].z = a.z;
-    v[4].color = col; v[4].x = c.x; v[4].y = c.y; v[4].z = c.z;
-    v[5].color = col; v[5].x = d.x; v[5].y = d.y; v[5].z = d.z;
+    v[0] = (GuVert){col, a.x, a.y, a.z};
+    v[1] = (GuVert){col, b.x, b.y, b.z};
+    v[2] = (GuVert){col, c.x, c.y, c.z};
+    v[3] = (GuVert){col, a.x, a.y, a.z};
+    v[4] = (GuVert){col, c.x, c.y, c.z};
+    v[5] = (GuVert){col, d.x, d.y, d.z};
     sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 6, 0, v);
+}
+
+static void draw_tex_quad_3d(Vec3f a, Vec3f b, Vec3f c, Vec3f d, uint32_t col, float uv) {
+    GuTexVert *v = (GuTexVert *)sceGuGetMemory(6 * sizeof(GuTexVert));
+    v[0] = (GuTexVert){0.0f, 0.0f, col, a.x, a.y, a.z};
+    v[1] = (GuTexVert){uv,   0.0f, col, b.x, b.y, b.z};
+    v[2] = (GuTexVert){uv,   uv,   col, c.x, c.y, c.z};
+    v[3] = (GuTexVert){0.0f, 0.0f, col, a.x, a.y, a.z};
+    v[4] = (GuTexVert){uv,   uv,   col, c.x, c.y, c.z};
+    v[5] = (GuTexVert){0.0f, uv,   col, d.x, d.y, d.z};
+    sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 6, 0, v);
 }
 
 static Vec3f rot_y(Vec3f p, float yaw) {
@@ -223,14 +268,53 @@ static Vec3f vadd(Vec3f a, Vec3f b) {
     return (Vec3f){ a.x + b.x, a.y + b.y, a.z + b.z };
 }
 
-static void bind_texture(int tex_id) {
-    uint32_t *tex = (tex_id == 0) ? g_tex_water : ((tex_id == 1) ? g_tex_sand : g_tex_grass);
-    sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
-    sceGuTexImage(0, TEX_SZ, TEX_SZ, TEX_SZ, tex);
-    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
-    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
-    sceGuTexWrap(GU_REPEAT, GU_REPEAT);
+/* Cel-Shaded 3D Box with optional Texture + Crisp Toon Ink Outline */
+void gfx_draw_cel_box(float cx, float cy, float cz, float sx, float sy, float sz,
+                      float yaw, uint32_t col, int tex_id, bool outline) {
+    float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
+    Vec3f base = {cx, cy, cz};
+    Vec3f p[8] = {
+        {-hx, -hy, -hz}, { hx, -hy, -hz}, { hx, -hy,  hz}, {-hx, -hy,  hz},
+        {-hx,  hy, -hz}, { hx,  hy, -hz}, { hx,  hy,  hz}, {-hx,  hy,  hz}
+    };
+    for (int i = 0; i < 8; i++) p[i] = vadd(base, rot_y(p[i], yaw));
+
+    /* Bold 2-tone Cel-Shading */
+    uint32_t c_top = shade_col(col, 1.18f);
+    uint32_t c_lit = shade_col(col, 1.00f);
+    uint32_t c_shd = shade_col(col, 0.62f);
+
+    if (tex_id >= 0) {
+        bind_texture(tex_id);
+        draw_tex_quad_3d(p[4], p[5], p[6], p[7], c_top, 1.0f);
+        draw_tex_quad_3d(p[0], p[1], p[5], p[4], c_lit, 1.0f);
+        draw_tex_quad_3d(p[1], p[2], p[6], p[5], c_shd, 1.0f);
+        draw_tex_quad_3d(p[2], p[3], p[7], p[6], c_lit, 1.0f);
+        draw_tex_quad_3d(p[3], p[0], p[4], p[7], c_shd, 1.0f);
+        sceGuDisable(GU_TEXTURE_2D);
+    } else {
+        draw_quad_3d(p[4], p[5], p[6], p[7], c_top);
+        draw_quad_3d(p[0], p[1], p[5], p[4], c_lit);
+        draw_quad_3d(p[1], p[2], p[6], p[5], c_shd);
+        draw_quad_3d(p[2], p[3], p[7], p[6], c_lit);
+        draw_quad_3d(p[3], p[0], p[4], p[7], c_shd);
+    }
+
+    /* Toon Cel-Shading Dark Ink Edge Contour */
+    if (outline) {
+        uint32_t ink = COL_RGB(16, 16, 22);
+        GuVert *e = (GuVert *)sceGuGetMemory(24 * sizeof(GuVert));
+        int k = 0;
+        const int pairs[12][2] = {
+            {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}
+        };
+        for (int i = 0; i < 12; i++) {
+            Vec3f a = p[pairs[i][0]], b = p[pairs[i][1]];
+            e[k++] = (GuVert){ink, a.x, a.y, a.z};
+            e[k++] = (GuVert){ink, b.x, b.y, b.z};
+        }
+        sceGumDrawArray(GU_LINES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 24, 0, e);
+    }
 }
 
 void gfx_draw_textured_ground(float cx, float cz, float half_size, float y, int tex_id, uint32_t tint, float uv_rep) {
@@ -262,17 +346,16 @@ void gfx_draw_textured_ground(float cx, float cz, float half_size, float y, int 
 
 void gfx_draw_ocean(float center_x, float center_z, RegionId reg, float time_sec) {
     uint32_t sea[4] = {
-        COL_RGB(34, 158, 178), COL_RGB(32, 108, 172), COL_RGB(34, 128, 126), COL_RGB(62, 66, 98)
+        COL_RGB(34, 162, 184), COL_RGB(32, 112, 178), COL_RGB(34, 132, 130), COL_RGB(64, 68, 102)
     };
-    bind_texture(0);
-    /* Fine 12x12 ocean grid (70-unit tiles) prevents PSP GU guard-band corner clipping */
+    bind_texture(TEX_WATER);
     const int N = 12;
     float step = 70.0f;
     float span = step * (float)N;
     float x0 = center_x - span * 0.5f;
     float z0 = center_z - span * 0.5f;
-    float u_off = time_sec * 0.15f;
-    float v_off = time_sec * 0.10f;
+    float u_off = time_sec * 0.14f;
+    float v_off = time_sec * 0.09f;
     float uv_scale = 0.035f;
 
     GuTexVert *v = (GuTexVert *)sceGuGetMemory(N * N * 6 * sizeof(GuTexVert));
@@ -295,26 +378,6 @@ void gfx_draw_ocean(float center_x, float center_z, RegionId reg, float time_sec
     sceGuDisable(GU_TEXTURE_2D);
 }
 
-void gfx_draw_box(float cx, float cy, float cz, float sx, float sy, float sz, float yaw, uint32_t col) {
-    float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
-    Vec3f base = {cx, cy, cz};
-    Vec3f p[8] = {
-        {-hx, -hy, -hz}, { hx, -hy, -hz}, { hx, -hy,  hz}, {-hx, -hy,  hz},
-        {-hx,  hy, -hz}, { hx,  hy, -hz}, { hx,  hy,  hz}, {-hx,  hy,  hz}
-    };
-    for (int i = 0; i < 8; i++) p[i] = vadd(base, rot_y(p[i], yaw));
-
-    uint32_t c_top  = shade_col(col, 1.15f);
-    uint32_t c_s1   = shade_col(col, 0.90f);
-    uint32_t c_s2   = shade_col(col, 0.75f);
-
-    draw_quad_3d(p[4], p[5], p[6], p[7], c_top);
-    draw_quad_3d(p[0], p[1], p[5], p[4], c_s1);
-    draw_quad_3d(p[1], p[2], p[6], p[5], c_s2);
-    draw_quad_3d(p[2], p[3], p[7], p[6], c_s1);
-    draw_quad_3d(p[3], p[0], p[4], p[7], c_s2);
-}
-
 void gfx_draw_ship(float wx, float wz, float yaw, float scale, uint32_t hull_col, uint32_t sail_col,
                    int ship_class, int upg_hull, int upg_sails, int upg_cannons) {
     float len = (18.0f + ship_class * 5.0f) * scale;
@@ -322,78 +385,106 @@ void gfx_draw_ship(float wx, float wz, float yaw, float scale, uint32_t hull_col
     float hgt = (4.5f + ship_class * 1.0f) * scale;
     Vec3f base = {wx, 0.0f, wz};
 
-    /* Main Hull */
-    gfx_draw_box(wx, hgt * 0.5f, wz, len * 0.8f, hgt, wid, yaw, hull_col);
+    /* Textured Wood Plank Hull + Cabin */
+    gfx_draw_cel_box(wx, hgt * 0.5f, wz, len * 0.8f, hgt, wid, yaw, hull_col, TEX_WOOD, true);
+    Vec3f cab = vadd(base, rot_y((Vec3f){-len * 0.25f, hgt + 1.8f * scale, 0.0f}, yaw));
+    gfx_draw_cel_box(cab.x, cab.y, cab.z, len * 0.28f, 3.2f * scale, wid * 0.9f, yaw, shade_col(hull_col, 1.1f), TEX_WOOD, true);
 
-    /* Visual Hull Upgrade: Metallic/Gold Armor Trim */
     if (upg_hull >= 2) {
-        uint32_t trim = (upg_hull >= 4) ? COL_RGB(235, 195, 65) : COL_RGB(145, 155, 165);
-        gfx_draw_box(wx, hgt * 0.82f, wz, len * 0.82f, 1.1f * scale, wid * 1.06f, yaw, trim);
+        uint32_t trim = (upg_hull >= 4) ? COL_RGB(245, 200, 65) : COL_RGB(155, 165, 175);
+        gfx_draw_cel_box(wx, hgt * 0.84f, wz, len * 0.82f, 1.1f * scale, wid * 1.06f, yaw, trim, -1, true);
     }
 
-    /* Visual Cannon Upgrade: Visible 3D Cannon Barrels along the sides */
     int num_cannons = (upg_cannons >= 4) ? 3 : ((upg_cannons >= 2) ? 2 : 1);
     for (int c = 0; c < num_cannons; c++) {
         float ox = (c - (num_cannons - 1) * 0.5f) * (len * 0.25f);
-        Vec3f cl = vadd(base, rot_y((Vec3f){ox, hgt * 0.7f, -wid * 0.55f}, yaw));
-        Vec3f cr = vadd(base, rot_y((Vec3f){ox, hgt * 0.7f,  wid * 0.55f}, yaw));
-        gfx_draw_box(cl.x, cl.y, cl.z, 1.2f * scale, 1.2f * scale, 2.8f * scale, yaw, COL_RGB(45, 48, 55));
-        gfx_draw_box(cr.x, cr.y, cr.z, 1.2f * scale, 1.2f * scale, 2.8f * scale, yaw, COL_RGB(45, 48, 55));
+        Vec3f cl = vadd(base, rot_y((Vec3f){ox, hgt * 0.72f, -wid * 0.55f}, yaw));
+        Vec3f cr = vadd(base, rot_y((Vec3f){ox, hgt * 0.72f,  wid * 0.55f}, yaw));
+        gfx_draw_cel_box(cl.x, cl.y, cl.z, 1.2f * scale, 1.2f * scale, 2.8f * scale, yaw, COL_RGB(48, 52, 60), -1, true);
+        gfx_draw_cel_box(cr.x, cr.y, cr.z, 1.2f * scale, 1.2f * scale, 2.8f * scale, yaw, COL_RGB(48, 52, 60), -1, true);
     }
 
-    /* Pointed Bow */
     Vec3f bow_tip = vadd(base, rot_y((Vec3f){len * 0.72f, hgt * 0.9f, 0.0f}, yaw));
     Vec3f bow_l   = vadd(base, rot_y((Vec3f){len * 0.40f, hgt, -wid * 0.5f}, yaw));
     Vec3f bow_r   = vadd(base, rot_y((Vec3f){len * 0.40f, hgt,  wid * 0.5f}, yaw));
     Vec3f bow_b   = vadd(base, rot_y((Vec3f){len * 0.40f, 0.2f, 0.0f}, yaw));
     draw_tri_3d(bow_tip, bow_l, bow_r, shade_col(hull_col, 1.1f));
     draw_tri_3d(bow_tip, bow_l, bow_b, shade_col(hull_col, 0.8f));
-    draw_tri_3d(bow_tip, bow_r, bow_b, shade_col(hull_col, 0.7f));
+    draw_tri_3d(bow_tip, bow_r, bow_b, shade_col(hull_col, 0.65f));
 
-    /* Masts & Billowing Sails (Visual Sail Upgrade changes sail accent) */
     int masts = ship_class + 1;
-    uint32_t mast_col = COL_RGB(88, 56, 32);
-    uint32_t final_sail = (upg_sails >= 4) ? COL_RGB(255, 225, 130) : sail_col;
+    uint32_t final_sail = (upg_sails >= 4) ? COL_RGB(255, 228, 132) : sail_col;
     for (int m = 0; m < masts; m++) {
         float ox = (m == 0) ? 0.0f : ((m == 1) ? -len * 0.28f : len * 0.28f);
         Vec3f mp = vadd(base, rot_y((Vec3f){ox, hgt + 9.0f * scale, 0.0f}, yaw));
-        gfx_draw_box(mp.x, mp.y, mp.z, 1.4f * scale, 18.0f * scale, 1.4f * scale, yaw, mast_col);
+        gfx_draw_cel_box(mp.x, mp.y, mp.z, 1.4f * scale, 18.0f * scale, 1.4f * scale, yaw, COL_RGB(95, 62, 34), TEX_WOOD, true);
 
         float sw = wid * (0.85f + upg_sails * 0.04f);
         Vec3f s1 = vadd(base, rot_y((Vec3f){ox + 1.4f * scale, hgt + 16.0f * scale, -sw}, yaw));
         Vec3f s2 = vadd(base, rot_y((Vec3f){ox + 1.4f * scale, hgt + 16.0f * scale,  sw}, yaw));
-        Vec3f s3 = vadd(base, rot_y((Vec3f){ox + 3.2f * scale, hgt + 5.0f * scale,   sw}, yaw));
-        Vec3f s4 = vadd(base, rot_y((Vec3f){ox + 3.2f * scale, hgt + 5.0f * scale,  -sw}, yaw));
-        draw_quad_3d(s1, s2, s3, s4, final_sail);
+        Vec3f s3 = vadd(base, rot_y((Vec3f){ox + 3.4f * scale, hgt + 5.0f * scale,   sw}, yaw));
+        Vec3f s4 = vadd(base, rot_y((Vec3f){ox + 3.4f * scale, hgt + 5.0f * scale,  -sw}, yaw));
+        bind_texture(TEX_SAIL);
+        draw_tex_quad_3d(s1, s2, s3, s4, final_sail, 1.0f);
+        sceGuDisable(GU_TEXTURE_2D);
     }
 }
 
-void gfx_draw_house(float wx, float wy, float wz, float yaw, uint32_t wall, uint32_t roof) {
-    gfx_draw_box(wx, wy + 6.0f, wz, 14.0f, 12.0f, 12.0f, yaw, wall);
-    Vec3f base = {wx, wy + 12.0f, wz};
-    Vec3f peak = {wx, wy + 19.0f, wz};
+void gfx_draw_house(float wx, float wy, float wz, float yaw, uint32_t wall_tint, uint32_t roof_tint) {
+    Vec3f base = {wx, wy, wz};
+    /* Stone Wall Body + Timber Corner Beams + Door + Warm Window */
+    gfx_draw_cel_box(wx, wy + 6.0f, wz, 14.0f, 12.0f, 12.0f, yaw, wall_tint, TEX_STONE, true);
+    Vec3f door = vadd(base, rot_y((Vec3f){7.2f, 3.5f, 0.0f}, yaw));
+    gfx_draw_cel_box(door.x, door.y, door.z, 0.8f, 6.8f, 3.6f, yaw, COL_RGB(108, 66, 36), TEX_WOOD, true);
+    Vec3f win  = vadd(base, rot_y((Vec3f){7.2f, 7.5f, 3.8f}, yaw));
+    gfx_draw_cel_box(win.x, win.y, win.z, 0.8f, 2.8f, 2.6f, yaw, COL_RGB(255, 224, 115), -1, true);
+
+    /* Textured Terracotta Pitched Roof */
+    Vec3f rb = {wx, wy + 12.0f, wz};
+    Vec3f peak = {wx, wy + 19.5f, wz};
     Vec3f c[4] = {
-        vadd(base, rot_y((Vec3f){-8, 0, -7}, yaw)),
-        vadd(base, rot_y((Vec3f){ 8, 0, -7}, yaw)),
-        vadd(base, rot_y((Vec3f){ 8, 0,  7}, yaw)),
-        vadd(base, rot_y((Vec3f){-8, 0,  7}, yaw))
+        vadd(rb, rot_y((Vec3f){-8.5f, 0, -7.5f}, yaw)),
+        vadd(rb, rot_y((Vec3f){ 8.5f, 0, -7.5f}, yaw)),
+        vadd(rb, rot_y((Vec3f){ 8.5f, 0,  7.5f}, yaw)),
+        vadd(rb, rot_y((Vec3f){-8.5f, 0,  7.5f}, yaw))
     };
-    draw_tri_3d(c[0], c[1], peak, roof);
-    draw_tri_3d(c[1], c[2], peak, shade_col(roof, 0.85f));
-    draw_tri_3d(c[2], c[3], peak, roof);
-    draw_tri_3d(c[3], c[0], peak, shade_col(roof, 0.85f));
+    bind_texture(TEX_ROOF);
+    GuTexVert *rv = (GuTexVert *)sceGuGetMemory(12 * sizeof(GuTexVert));
+    int k = 0;
+    for (int i = 0; i < 4; i++) {
+        Vec3f a = c[i], b = c[(i + 1) & 3];
+        uint32_t rc = (i & 1) ? shade_col(roof_tint, 0.72f) : roof_tint;
+        rv[k++] = (GuTexVert){0.0f, 1.0f, rc, a.x, a.y, a.z};
+        rv[k++] = (GuTexVert){1.0f, 1.0f, rc, b.x, b.y, b.z};
+        rv[k++] = (GuTexVert){0.5f, 0.0f, rc, peak.x, peak.y, peak.z};
+    }
+    sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 12, 0, rv);
+    sceGuDisable(GU_TEXTURE_2D);
 }
 
 void gfx_draw_palm(float wx, float wy, float wz) {
-    gfx_draw_box(wx, wy + 7.0f, wz, 2.2f, 14.0f, 2.2f, 0.0f, COL_RGB(128, 86, 48));
-    uint32_t leaf = COL_RGB(42, 154, 58);
+    gfx_draw_cel_box(wx, wy + 7.0f, wz, 2.2f, 14.0f, 2.2f, 0.0f, COL_RGB(132, 88, 50), TEX_WOOD, true);
+    uint32_t leaf = COL_RGB(48, 162, 62);
     Vec3f top = {wx, wy + 14.5f, wz};
-    for (int i = 0; i < 4; i++) {
-        float a = i * 1.57f;
-        Vec3f tip = {wx + cosf(a) * 9.0f, wy + 11.5f, wz + sinf(a) * 9.0f};
-        Vec3f mid = {wx + cosf(a + 0.35f) * 5.0f, wy + 15.0f, wz + sinf(a + 0.35f) * 5.0f};
-        draw_tri_3d(top, mid, tip, leaf);
+    for (int i = 0; i < 5; i++) {
+        float a = i * 1.2566f;
+        Vec3f tip = {wx + cosf(a) * 9.5f, wy + 11.2f, wz + sinf(a) * 9.5f};
+        Vec3f mid = {wx + cosf(a + 0.35f) * 5.0f, wy + 15.2f, wz + sinf(a + 0.35f) * 5.0f};
+        draw_tri_3d(top, mid, tip, (i & 1) ? shade_col(leaf, 0.78f) : leaf);
     }
+}
+
+void gfx_draw_grass_tuft(float wx, float wy, float wz, float sway) {
+    uint32_t g1 = COL_RGB(72, 168, 58);
+    uint32_t g2 = COL_RGB(52, 134, 42);
+    Vec3f b1 = {wx - 1.8f, wy, wz};
+    Vec3f b2 = {wx + 1.8f, wy, wz};
+    Vec3f t1 = {wx + sway, wy + 4.2f, wz};
+    Vec3f b3 = {wx, wy, wz - 1.8f};
+    Vec3f b4 = {wx, wy, wz + 1.8f};
+    Vec3f t2 = {wx + sway * 0.7f, wy + 3.8f, wz};
+    draw_tri_3d(b1, b2, t1, g1);
+    draw_tri_3d(b3, b4, t2, g2);
 }
 
 void gfx_draw_island(const Island *isl, float cam_x, float cam_z) {
@@ -401,13 +492,13 @@ void gfx_draw_island(const Island *isl, float cam_x, float cam_z) {
     float dz = isl->y - cam_z;
     if (dx * dx + dz * dz > 750.0f * 750.0f) return;
 
-    uint32_t sand = COL_RGB(224, 198, 138);
-    uint32_t land = COL_RGB(96, 154, 68);
-    uint32_t peak = COL_RGB(68, 114, 48);
+    uint32_t sand = COL_RGB(228, 202, 142);
+    uint32_t land = COL_RGB(98, 162, 70);
+    uint32_t peak = COL_RGB(68, 118, 48);
     if (isl->region == REGION_SE) {
-        sand = COL_RGB(96, 86, 90);
-        land = COL_RGB(68, 56, 62);
-        peak = COL_RGB(218, 82, 34);
+        sand = COL_RGB(98, 88, 92);
+        land = COL_RGB(70, 58, 64);
+        peak = COL_RGB(224, 84, 34);
     }
 
     float r = isl->radius;
@@ -421,7 +512,7 @@ void gfx_draw_island(const Island *isl, float cam_x, float cam_z) {
         Vec3f b2 = {isl->x + cosf(a2) * r, 0.4f, isl->y + sinf(a2) * r};
         Vec3f m1 = {isl->x + cosf(a1) * r * 0.62f, h * 0.55f, isl->y + sinf(a1) * r * 0.62f};
         Vec3f m2 = {isl->x + cosf(a2) * r * 0.62f, h * 0.55f, isl->y + sinf(a2) * r * 0.62f};
-        draw_quad_3d(b1, b2, m2, m1, sand);
+        draw_quad_3d(b1, b2, m2, m1, (i & 1) ? shade_col(sand, 0.88f) : sand);
 
         if (isl->geo == GEO_RING_ATOLL || isl->geo == GEO_CALDERA_RING) {
             Vec3f in1 = {isl->x + cosf(a1) * r * 0.35f, 1.0f, isl->y + sinf(a1) * r * 0.35f};
@@ -429,82 +520,116 @@ void gfx_draw_island(const Island *isl, float cam_x, float cam_z) {
             draw_quad_3d(m1, m2, in2, in1, land);
         } else {
             Vec3f top = {isl->x, h, isl->y};
-            draw_tri_3d(m1, m2, top, (isl->geo == GEO_VOLCANIC_PEAK) ? peak : land);
+            draw_tri_3d(m1, m2, top, (isl->geo == GEO_VOLCANIC_PEAK) ? peak : ((i & 1) ? shade_col(land, 0.85f) : land));
         }
     }
 
     if (isl->has_village) {
-        gfx_draw_house(isl->x + r * 0.3f, h * 0.45f, isl->y - r * 0.2f, 0.4f,
-                       COL_RGB(220, 204, 178), COL_RGB(168, 52, 42));
+        gfx_draw_house(isl->x + r * 0.28f, h * 0.45f, isl->y - r * 0.22f, 0.4f, COL_RGB(224, 210, 185), COL_RGB(178, 56, 44));
+        gfx_draw_house(isl->x - r * 0.26f, h * 0.45f, isl->y + r * 0.20f, 1.9f, COL_RGB(214, 200, 178), COL_RGB(162, 72, 42));
     }
     if (isl->base_settled) {
-        gfx_draw_box(isl->x, h + 10.0f, isl->y, 8.0f, 20.0f, 8.0f, 0.0f, COL_RGB(124, 84, 48));
-        gfx_draw_box(isl->x + 5.0f, h + 22.0f, isl->y, 10.0f, 6.0f, 1.5f, 0.0f, COL_RGB(16, 185, 129));
+        gfx_draw_cel_box(isl->x, h + 10.0f, isl->y, 8.0f, 20.0f, 8.0f, 0.0f, COL_RGB(128, 86, 48), TEX_WOOD, true);
+        gfx_draw_cel_box(isl->x + 5.0f, h + 22.0f, isl->y, 10.0f, 6.0f, 1.5f, 0.0f, COL_RGB(16, 195, 135), TEX_FABRIC, true);
     }
 }
 
-/* Articulated 3D Character with animated arms/legs, visible sword/gun & visual upgrade tiers */
-void gfx_draw_pirate(float wx, float wy, float wz, float yaw, float walk_phase,
-                     uint32_t skin, uint32_t coat, uint32_t hat,
-                     int sword_tier, int gun_tier, int outfit_tier,
-                     float swing_anim, bool is_ranged) {
+/* Humanoid Cel-Shaded 3D Character with Boots, Belt, Textured Coat, Face, Hat & Active Tool */
+void gfx_draw_humanoid(float wx, float wy, float wz, float yaw, float walk_phase,
+                       uint32_t skin, uint32_t coat, uint32_t hat,
+                       int sword_tier, int gun_tier, int outfit_tier,
+                       float swing_anim, bool is_ranged, bool is_merchant, int held_tool) {
     Vec3f base = {wx, wy, wz};
-    float leg_swing = sinf(walk_phase) * 2.4f;
+    float leg_swing = sinf(walk_phase) * 2.2f;
     float arm_swing = -leg_swing;
-    uint32_t pants = COL_RGB(48, 42, 38);
+    uint32_t pants = COL_RGB(52, 46, 42);
+    uint32_t boots = COL_RGB(34, 24, 18);
 
-    /* Animated Left & Right Legs */
-    Vec3f ll = vadd(base, rot_y((Vec3f){ leg_swing, 2.2f, -1.4f}, yaw));
-    Vec3f rl = vadd(base, rot_y((Vec3f){-leg_swing, 2.2f,  1.4f}, yaw));
-    gfx_draw_box(ll.x, ll.y, ll.z, 1.8f, 4.4f, 1.8f, yaw, pants);
-    gfx_draw_box(rl.x, rl.y, rl.z, 1.8f, 4.4f, 1.8f, yaw, pants);
+    /* Boots + Legs */
+    Vec3f lb = vadd(base, rot_y((Vec3f){ leg_swing * 1.1f, 0.8f, -1.3f}, yaw));
+    Vec3f rb = vadd(base, rot_y((Vec3f){-leg_swing * 1.1f, 0.8f,  1.3f}, yaw));
+    gfx_draw_cel_box(lb.x, lb.y, lb.z, 2.2f, 1.6f, 1.7f, yaw, boots, -1, true);
+    gfx_draw_cel_box(rb.x, rb.y, rb.z, 2.2f, 1.6f, 1.7f, yaw, boots, -1, true);
 
-    /* Torso (Coat) */
-    gfx_draw_box(wx, wy + 6.8f, wz, 3.4f, 5.2f, 4.6f, yaw, coat);
+    Vec3f ll = vadd(base, rot_y((Vec3f){ leg_swing * 0.7f, 3.0f, -1.3f}, yaw));
+    Vec3f rl = vadd(base, rot_y((Vec3f){-leg_swing * 0.7f, 3.0f,  1.3f}, yaw));
+    gfx_draw_cel_box(ll.x, ll.y, ll.z, 1.6f, 3.2f, 1.6f, yaw, pants, TEX_FABRIC, true);
+    gfx_draw_cel_box(rl.x, rl.y, rl.z, 1.6f, 3.2f, 1.6f, yaw, pants, TEX_FABRIC, true);
 
-    /* Outfit Visual Upgrades (Gold Trim & Pauldrons) */
-    if (outfit_tier >= 1) {
-        uint32_t trim = (outfit_tier >= 2) ? COL_RGB(245, 205, 65) : COL_RGB(190, 160, 85);
-        gfx_draw_box(wx, wy + 9.2f, wz, 3.8f, 1.2f, 6.2f, yaw, trim); /* Shoulder pauldrons */
+    /* Waist Belt + Gold Buckle */
+    gfx_draw_cel_box(wx, wy + 5.0f, wz, 3.2f, 1.1f, 4.4f, yaw, COL_RGB(42, 28, 18), -1, true);
+    Vec3f bkl = vadd(base, rot_y((Vec3f){1.7f, 5.0f, 0.0f}, yaw));
+    gfx_draw_cel_box(bkl.x, bkl.y, bkl.z, 0.5f, 1.0f, 1.2f, yaw, COL_RGB(245, 205, 65), -1, false);
+
+    /* Humanoid Tapered Torso (Textured Fabric Coat) */
+    uint32_t final_coat = is_merchant ? COL_RGB(215, 165, 38) : coat;
+    gfx_draw_cel_box(wx, wy + 7.6f, wz, 3.4f, 4.4f, 4.8f, yaw, final_coat, TEX_FABRIC, true);
+
+    if (outfit_tier >= 1 || is_merchant) {
+        uint32_t trim = (outfit_tier >= 2 || is_merchant) ? COL_RGB(248, 210, 68) : COL_RGB(195, 165, 88);
+        gfx_draw_cel_box(wx, wy + 9.8f, wz, 3.8f, 1.1f, 6.2f, yaw, trim, -1, true);
     }
 
-    /* Animated Left Arm (holds Flintlock/Blunderbuss if ranged or player) */
-    Vec3f la = vadd(base, rot_y((Vec3f){arm_swing * 0.7f, 6.8f, -3.2f}, yaw));
-    gfx_draw_box(la.x, la.y, la.z, 1.6f, 4.4f, 1.6f, yaw, coat);
-    if (is_ranged || gun_tier >= 0) {
-        float gun_len = 3.5f + gun_tier * 1.2f;
-        uint32_t gun_col = (gun_tier >= 2) ? COL_RGB(195, 165, 65) : COL_RGB(75, 78, 86);
-        Vec3f gp = vadd(la, rot_y((Vec3f){gun_len * 0.5f, -0.4f, 0.0f}, yaw));
-        gfx_draw_box(gp.x, gp.y, gp.z, gun_len, 1.0f, 1.0f, yaw, gun_col);
+    /* Left Arm + Hand */
+    Vec3f la = vadd(base, rot_y((Vec3f){arm_swing * 0.7f, 7.6f, -3.2f}, yaw));
+    gfx_draw_cel_box(la.x, la.y, la.z, 1.4f, 3.8f, 1.4f, yaw, final_coat, TEX_FABRIC, true);
+    gfx_draw_cel_box(la.x, la.y - 2.2f, la.z, 1.2f, 1.1f, 1.2f, yaw, skin, -1, false);
+
+    /* Right Arm + Hand + Active Tool / Weapon */
+    float sw_fwd = (swing_anim > 0.0f) ? (3.5f * sinf(swing_anim * 14.0f)) : (arm_swing * 0.7f);
+    Vec3f ra = vadd(base, rot_y((Vec3f){sw_fwd, 7.6f, 3.2f}, yaw));
+    gfx_draw_cel_box(ra.x, ra.y, ra.z, 1.4f, 3.8f, 1.4f, yaw, final_coat, TEX_FABRIC, true);
+    gfx_draw_cel_box(ra.x, ra.y - 2.2f, ra.z, 1.2f, 1.1f, 1.2f, yaw, skin, -1, false);
+
+    if (!is_merchant) {
+        if (is_ranged || held_tool == TOOL_GUN) {
+            float gun_len = 4.2f + gun_tier * 1.2f;
+            uint32_t gcol = (gun_tier >= 2) ? COL_RGB(210, 175, 65) : COL_RGB(68, 72, 82);
+            Vec3f gp = vadd(ra, rot_y((Vec3f){gun_len * 0.5f, -1.6f, 0.0f}, yaw));
+            gfx_draw_cel_box(gp.x, gp.y, gp.z, gun_len, 1.1f, 1.0f, yaw, gcol, -1, true);
+        } else if (held_tool == TOOL_SHOVEL) {
+            Vec3f sh = vadd(ra, rot_y((Vec3f){3.5f, -1.2f, 0.0f}, yaw));
+            gfx_draw_cel_box(sh.x, sh.y, sh.z, 6.5f, 0.7f, 0.7f, yaw, COL_RGB(125, 82, 42), TEX_WOOD, true);
+            Vec3f sp = vadd(ra, rot_y((Vec3f){7.2f, -1.2f, 0.0f}, yaw));
+            gfx_draw_cel_box(sp.x, sp.y, sp.z, 2.2f, 0.5f, 2.2f, yaw, COL_RGB(185, 192, 200), -1, true);
+        } else if (held_tool == TOOL_HAMMER) {
+            Vec3f hm = vadd(ra, rot_y((Vec3f){3.0f, -1.0f, 0.0f}, yaw));
+            gfx_draw_cel_box(hm.x, hm.y, hm.z, 4.5f, 0.8f, 0.8f, yaw, COL_RGB(125, 82, 42), TEX_WOOD, true);
+            Vec3f hd = vadd(ra, rot_y((Vec3f){5.2f, -1.0f, 0.0f}, yaw));
+            gfx_draw_cel_box(hd.x, hd.y, hd.z, 1.8f, 2.6f, 1.8f, yaw, COL_RGB(165, 172, 182), -1, true);
+        } else {
+            /* Sword */
+            float blade_len = 6.8f + sword_tier * 2.2f;
+            uint32_t blade_col = (sword_tier == 0) ? COL_RGB(185, 180, 175)
+                               : ((sword_tier == 1) ? COL_RGB(235, 245, 255) : COL_RGB(95, 248, 255));
+            uint32_t hilt_col  = (sword_tier >= 1) ? COL_RGB(245, 200, 55) : COL_RGB(95, 62, 34);
+            float sw_yaw = yaw + ((swing_anim > 0.0f) ? (1.1f - swing_anim * 8.0f) : 0.0f);
+            Vec3f hilt  = vadd(ra, rot_y((Vec3f){1.6f, -1.4f, 0.0f}, sw_yaw));
+            Vec3f blade = vadd(ra, rot_y((Vec3f){2.0f + blade_len * 0.5f, -1.2f, 0.0f}, sw_yaw));
+            gfx_draw_cel_box(hilt.x, hilt.y, hilt.z, 1.2f, 2.2f, 1.2f, sw_yaw, hilt_col, -1, true);
+            gfx_draw_cel_box(blade.x, blade.y, blade.z, blade_len, 0.8f, 0.5f, sw_yaw, blade_col, -1, true);
+        }
     }
 
-    /* Animated Right Arm + Visible 3D Sword (for melee & player) */
-    float sw_fwd = (swing_anim > 0.0f) ? (3.5f * sinf(swing_anim * 15.0f)) : (arm_swing * 0.7f);
-    Vec3f ra = vadd(base, rot_y((Vec3f){sw_fwd, 6.8f, 3.2f}, yaw));
-    gfx_draw_box(ra.x, ra.y, ra.z, 1.6f, 4.4f, 1.6f, yaw, coat);
+    /* Neck, Head, Eyes & Tricorne Hat */
+    gfx_draw_cel_box(wx, wy + 10.3f, wz, 1.6f, 1.0f, 1.6f, yaw, skin, -1, false);
+    gfx_draw_cel_box(wx, wy + 12.2f, wz, 3.2f, 3.2f, 3.2f, yaw, skin, -1, true);
+    /* Eyes facing forward (+X) */
+    Vec3f el = vadd(base, rot_y((Vec3f){1.7f, 12.6f, -0.7f}, yaw));
+    Vec3f er = vadd(base, rot_y((Vec3f){1.7f, 12.6f,  0.7f}, yaw));
+    gfx_draw_cel_box(el.x, el.y, el.z, 0.3f, 0.6f, 0.5f, yaw, COL_RGB(20, 20, 25), -1, false);
+    gfx_draw_cel_box(er.x, er.y, er.z, 0.3f, 0.6f, 0.5f, yaw, COL_RGB(20, 20, 25), -1, false);
 
-    if (!is_ranged) {
-        float blade_len = 6.5f + sword_tier * 2.2f;
-        uint32_t blade_col = (sword_tier == 0) ? COL_RGB(170, 165, 160)
-                           : ((sword_tier == 1) ? COL_RGB(230, 240, 255) : COL_RGB(100, 245, 255));
-        uint32_t hilt_col  = (sword_tier >= 1) ? COL_RGB(240, 195, 55) : COL_RGB(90, 58, 32);
-        float sw_yaw = yaw + ((swing_anim > 0.0f) ? (1.1f - swing_anim * 8.0f) : 0.0f);
-
-        Vec3f hilt  = vadd(ra, rot_y((Vec3f){1.8f, 0.0f, 0.0f}, sw_yaw));
-        Vec3f blade = vadd(ra, rot_y((Vec3f){2.2f + blade_len * 0.5f, 0.4f, 0.0f}, sw_yaw));
-        gfx_draw_box(hilt.x, hilt.y, hilt.z, 1.2f, 2.2f, 1.2f, sw_yaw, hilt_col);
-        gfx_draw_box(blade.x, blade.y, blade.z, blade_len, 0.8f, 0.5f, sw_yaw, blade_col);
-    }
-
-    /* Head & Hat (Admiral Plume for Outfit Tier 2) */
-    gfx_draw_box(wx, wy + 11.2f, wz, 3.4f, 3.4f, 3.4f, yaw, skin);
-    gfx_draw_box(wx, wy + 13.5f, wz, 5.8f, 1.6f, 5.8f, yaw, hat);
-    if (outfit_tier >= 2) {
-        gfx_draw_box(wx, wy + 15.2f, wz, 2.0f, 2.2f, 2.0f, yaw, COL_RGB(245, 210, 65));
+    /* Pirate Hat Brim + Crown */
+    uint32_t fhat = is_merchant ? COL_RGB(165, 42, 42) : hat;
+    gfx_draw_cel_box(wx, wy + 14.1f, wz, 5.8f, 0.9f, 5.8f, yaw, fhat, TEX_FABRIC, true);
+    gfx_draw_cel_box(wx, wy + 15.2f, wz, 3.4f, 1.6f, 3.4f, yaw, fhat, TEX_FABRIC, true);
+    if (outfit_tier >= 2 || is_merchant) {
+        gfx_draw_cel_box(wx, wy + 16.5f, wz, 1.4f, 2.0f, 1.4f, yaw, COL_RGB(250, 215, 68), -1, true);
     }
 }
 
-/* ================= 2000s-STYLE 2D HARDWARE UI ================= */
+/* ================= 2000s PSP/PS2 GLOSSY 2D UI ================= */
 
 void gfx_begin_2d(void) {
     sceGuDisable(GU_DEPTH_TEST);
@@ -516,8 +641,8 @@ void gfx_begin_2d(void) {
 void gfx_rect_2d(int x, int y, int w, int h, uint32_t col) {
     if (w <= 0 || h <= 0) return;
     GuVert *v = (GuVert *)sceGuGetMemory(2 * sizeof(GuVert));
-    v[0].color = col; v[0].x = (float)x;       v[0].y = (float)y;       v[0].z = 0.0f;
-    v[1].color = col; v[1].x = (float)(x + w); v[1].y = (float)(y + h); v[1].z = 0.0f;
+    v[0] = (GuVert){col, (float)x,       (float)y,       0.0f};
+    v[1] = (GuVert){col, (float)(x + w), (float)(y + h), 0.0f};
     sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2, 0, v);
 }
 
@@ -533,22 +658,29 @@ void gfx_grad_rect_2d(int x, int y, int w, int h, uint32_t col_top, uint32_t col
     sceGuDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 6, 0, v);
 }
 
-void gfx_panel_2d(int x, int y, int w, int h, uint32_t top_col, uint32_t bot_col, uint32_t border_col) {
-    /* Drop shadow */
-    gfx_rect_2d(x + 3, y + 3, w, h, COL_RGBA(0, 0, 0, 125));
-    /* Gradient interior */
+/* Classic 2000s PSP/PS2 Glossy Glass Panel with Specular Top Highlight & Gold Corner Studs */
+void gfx_glossy_panel_2d(int x, int y, int w, int h, uint32_t top_col, uint32_t bot_col, uint32_t border_col) {
+    gfx_rect_2d(x + 3, y + 3, w, h, COL_RGBA(0, 0, 0, 120));
     gfx_grad_rect_2d(x, y, w, h, top_col, bot_col);
-    /* Beveled metallic border */
+    /* Glossy 2000s top glass sheen */
+    gfx_grad_rect_2d(x + 2, y + 2, w - 4, h / 3, COL_RGBA(255, 255, 255, 48), COL_RGBA(255, 255, 255, 4));
+    /* Beveled gold frame */
     gfx_rect_2d(x, y, w, 2, border_col);
-    gfx_rect_2d(x, y + h - 2, w, 2, shade_col(border_col, 0.65f));
+    gfx_rect_2d(x, y + h - 2, w, 2, shade_col(border_col, 0.55f));
     gfx_rect_2d(x, y, 2, h, border_col);
-    gfx_rect_2d(x + w - 2, y, 2, h, shade_col(border_col, 0.65f));
+    gfx_rect_2d(x + w - 2, y, 2, h, shade_col(border_col, 0.55f));
+    /* Corner rivets */
+    uint32_t stud = COL_RGB(255, 238, 155);
+    gfx_rect_2d(x + 1, y + 1, 3, 3, stud);
+    gfx_rect_2d(x + w - 4, y + 1, 3, 3, stud);
+    gfx_rect_2d(x + 1, y + h - 4, 3, 3, stud);
+    gfx_rect_2d(x + w - 4, y + h - 4, 3, 3, stud);
 }
 
 void gfx_line_2d(int x1, int y1, int x2, int y2, uint32_t col) {
     GuVert *v = (GuVert *)sceGuGetMemory(2 * sizeof(GuVert));
-    v[0].color = col; v[0].x = (float)x1; v[0].y = (float)y1; v[0].z = 0.0f;
-    v[1].color = col; v[1].x = (float)x2; v[1].y = (float)y2; v[1].z = 0.0f;
+    v[0] = (GuVert){col, (float)x1, (float)y1, 0.0f};
+    v[1] = (GuVert){col, (float)x2, (float)y2, 0.0f};
     sceGuDrawArray(GU_LINES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2, 0, v);
 }
 
@@ -573,7 +705,7 @@ void gfx_text_2d(int x, int y, const char *str, int scale, uint32_t col) {
 }
 
 void gfx_text_shadow_2d(int x, int y, const char *str, int scale, uint32_t col) {
-    gfx_text_2d(x + 1, y + 1, str, scale, COL_RGBA(0, 0, 0, 190));
+    gfx_text_2d(x + 1, y + 1, str, scale, COL_RGBA(0, 0, 0, 200));
     gfx_text_2d(x, y, str, scale, col);
 }
 
@@ -581,11 +713,25 @@ void gfx_health_bar_2d(int x, int y, int w, int h, int hp, int max_hp) {
     if (max_hp <= 0) return;
     if (hp < 0) hp = 0;
     if (hp > max_hp) hp = max_hp;
-    gfx_rect_2d(x - 1, y - 1, w + 2, h + 2, COL_RGB(220, 190, 95));
-    gfx_grad_rect_2d(x, y, w, h, COL_RGB(60, 15, 18), COL_RGB(35, 10, 12));
+    gfx_rect_2d(x - 1, y - 1, w + 2, h + 2, COL_RGB(230, 195, 92));
+    gfx_grad_rect_2d(x, y, w, h, COL_RGB(55, 14, 18), COL_RGB(30, 8, 10));
     int fill_w = (w * hp) / max_hp;
-    uint32_t c1 = (hp * 3 > max_hp * 2) ? COL_RGB(72, 232, 138)
-                : ((hp * 3 > max_hp) ? COL_RGB(255, 220, 65) : COL_RGB(245, 95, 80));
-    uint32_t c2 = shade_col(c1, 0.65f);
-    gfx_grad_rect_2d(x, y, fill_w, h, c1, c2);
+    uint32_t c1 = (hp * 3 > max_hp * 2) ? COL_RGB(78, 240, 145)
+                : ((hp * 3 > max_hp) ? COL_RGB(255, 224, 65) : COL_RGB(248, 92, 78));
+    gfx_grad_rect_2d(x, y, fill_w, h, c1, shade_col(c1, 0.58f));
+    gfx_rect_2d(x, y, fill_w, 2, COL_RGBA(255, 255, 255, 110));
+}
+
+void gfx_draw_tool_hotbar_2d(int active_tool) {
+    static const char *names[TOOL_COUNT] = { "ESPADA", "PISTOLA", "PA", "BASE" };
+    int bx = 252, by = SCREEN_H - 36;
+    for (int i = 0; i < TOOL_COUNT; i++) {
+        bool sel = (i == active_tool);
+        int sx = bx + i * 56;
+        gfx_glossy_panel_2d(sx, by, 52, 22,
+                            sel ? COL_RGBA(185, 132, 32, 235) : COL_RGBA(20, 38, 62, 210),
+                            sel ? COL_RGBA(120, 78, 16, 240)  : COL_RGBA(10, 20, 36, 220),
+                            sel ? COL_RGB(255, 235, 110) : COL_RGB(120, 145, 175));
+        gfx_text_shadow_2d(sx + 5, by + 7, names[i], 1, sel ? COL_RGB(255, 250, 210) : COL_RGB(190, 205, 220));
+    }
 }

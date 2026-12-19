@@ -17,12 +17,11 @@
 #define MAX_ENEMIES 12
 #define MAX_PROJECTILES 48
 #define MAX_SIDEQUESTS 6
-#define MAX_LAND_FOES 8
+#define MAX_LAND_FOES 10
 
 #define MAX_PLAYER_LEVEL 50
 #define MAX_ENEMY_LEVEL 20
 
-/* ABGR8888 color macro for PSP GU */
 #define COL_RGBA(r, g, b, a) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(r))
 #define COL_RGB(r, g, b)     COL_RGBA(r, g, b, 255)
 
@@ -39,10 +38,10 @@ typedef enum {
 } GeoType;
 
 typedef enum {
-    REGION_NW = 0,
-    REGION_NE = 1,
-    REGION_SW = 2,
-    REGION_SE = 3
+    REGION_NW = 0, /* Emerald Shallows */
+    REGION_NE = 1, /* Sovereign Strait */
+    REGION_SW = 2, /* Shattered Shoals */
+    REGION_SE = 3  /* The Ashen Maw */
 } RegionId;
 
 typedef enum {
@@ -50,6 +49,14 @@ typedef enum {
     FACTION_CORSAIR = 1,
     FACTION_MARINE = 2
 } FactionType;
+
+typedef enum {
+    TOOL_SWORD = 0,
+    TOOL_GUN = 1,
+    TOOL_SHOVEL = 2,
+    TOOL_HAMMER = 3,
+    TOOL_COUNT = 4
+} ToolType;
 
 typedef enum {
     STATE_TITLE = 0,
@@ -76,7 +83,7 @@ typedef struct {
     char village_name[32];
     bool base_settled;
     int base_stash_booty;
-    bool on_cooldown; /* Anti-exploit: stays cleared until player attacks another island */
+    bool on_cooldown;
     uint32_t seed;
 } Island;
 
@@ -90,7 +97,7 @@ typedef struct {
 typedef struct {
     bool active;
     bool completed;
-    int type; /* 0: Hunt ship, 1: Dig treasure, 2: Raid village, 3: Deliver cargo */
+    int type;
     char title[48];
     int target_island;
     int target_count;
@@ -140,7 +147,8 @@ typedef struct {
     int story_chapter;
     int compass_shards;
     int home_base_island;
-    int last_attacked_island; /* For island cooldown reset */
+    int last_attacked_island;
+    int active_tool;
 } PlayerData;
 
 typedef struct {
@@ -177,7 +185,9 @@ typedef struct {
     float attack_cd;
     float swing_anim;
     bool is_guard;
-    bool is_ranged; /* true = Buccaneer (ranged), false = Swordsman (melee) */
+    bool is_ranged;
+    bool is_merchant; /* Dedicated Shopkeeper NPC on Major Islands */
+    int dialog_id;
 } LandFoe;
 
 typedef struct {
@@ -191,7 +201,7 @@ typedef struct {
     SideQuest quests[MAX_SIDEQUESTS];
 } SaveFileData;
 
-#define SAVE_MAGIC 0x53523333 /* 'SR33' */
-#define SAVE_VERSION 3
+#define SAVE_MAGIC 0x53523430 /* 'SR40' */
+#define SAVE_VERSION 4
 
 #endif

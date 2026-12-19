@@ -1,177 +1,141 @@
 #include "audio.h"
-#include <SDL2/SDL.h>
+#include <pspkernel.h>
+#include <pspaudio.h>
 #include <math.h>
-#include <stdlib.h>
 #include <string.h>
 
-#define AUDIO_FREQ 22050
-#define MAX_VOICES 6
+#define AUDIO_SAMPLES 512
+#define SAMPLE_RATE 44100.0f
 
-typedef struct {
-    int16_t *samples;
-    int length;
-} SoundClip;
+static volatile int g_audio_running = 0;
+static volatile int g_current_region = 0;
+static volatile int g_sfx_active = 0;
+static volatile int g_sfx_type = 0;
+static volatile float g_sfx_time = 0.0f;
+static int g_audio_ch = -1;
+static int g_audio_thid = -1;
 
-typedef struct {
-    int clip_id;
-    int pos;
-    int active;
-} Voice;
+/* 4 Distinct Regional Pirate OST Melodies (Hz, 0 = rest) */
+static const float OST_MELODY[4][16] = {
+    /* NW: Emerald Shallows — Bright Tropical Adventure Jig */
+    { 329.6f, 392.0f, 440.0f, 523.3f, 493.9f, 440.0f, 392.0f, 329.6f,
+      293.7f, 329.6f, 392.0f, 440.0f, 392.0f, 329.6f, 293.7f, 0.0f },
+    /* NE: Sovereign Strait — Regal Naval March */
+    { 261.6f, 329.6f, 392.0f, 392.0f, 440.0f, 392.0f, 329.6f, 293.7f,
+      329.6f, 392.0f, 523.3f, 493.9f, 440.0f, 392.0f, 329.6f, 261.6f },
+    /* SW: Shattered Shoals — Mysterious Minor Pirate Shanty */
+    { 220.0f, 261.6f, 293.7f, 329.6f, 293.7f, 261.6f, 246.9f, 220.0f,
+      196.0f, 220.0f, 261.6f, 293.7f, 261.6f, 220.0f, 196.0f, 164.8f },
+    /* SE: The Ashen Maw — Intense Volcanic Boss Theme */
+    { 146.8f, 155.6f, 146.8f, 220.0f, 207.7f, 196.0f, 174.6f, 146.8f,
+      146.8f, 174.6f, 196.0f, 220.0f, 233.1f, 220.0f, 174.6f, 130.8f }
+};
 
-static SoundClip g_clips[SFX_COUNT];
-static Voice g_voices[MAX_VOICES];
-static SDL_AudioDeviceID g_dev = 0;
+static const float OST_BASS[4][8] = {
+    { 130.8f, 196.0f, 146.8f, 196.0f, 130.8f, 164.8f, 146.8f, 196.0f },
+    { 130.8f, 130.8f, 164.8f, 196.0f, 174.6f, 196.0f, 130.8f, 196.0f },
+    { 110.0f, 110.0f, 130.8f, 146.8f, 110.0f,  98.0f, 110.0f,  82.4f },
+    {  73.4f,  73.4f,  87.3f,  73.4f,  77.8f,  73.4f,  65.4f,  73.4f }
+};
 
-static void audio_callback(void *userdata, Uint8 *stream, int len) {
-    (void)userdata;
-    int16_t *out = (int16_t *)stream;
-    int count = len / (int)sizeof(int16_t);
-    memset(out, 0, (size_t)len);
+static int audio_thread(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    static int16_t buf[AUDIO_SAMPLES * 2];
+    float phase_m = 0.0f;
+    float phase_b = 0.0f;
+    float step_timer = 0.0f;
+    int step = 0;
+    uint32_t rng = 1234567u;
 
-    for (int v = 0; v < MAX_VOICES; v++) {
-        if (!g_voices[v].active) continue;
-        SoundClip *c = &g_clips[g_voices[v].clip_id];
-        if (!c->samples) { g_voices[v].active = 0; continue; }
-        for (int i = 0; i < count; i++) {
-            if (g_voices[v].pos >= c->length) {
-                g_voices[v].active = 0;
-                break;
+    while (g_audio_running) {
+        int reg = g_current_region;
+        if (reg < 0 || reg > 3) reg = 0;
+        float tempo = (reg == 3) ? 0.21f : ((reg == 1) ? 0.28f : 0.25f);
+
+        for (int i = 0; i < AUDIO_SAMPLES; i++) {
+            float dt = 1.0f / SAMPLE_RATE;
+            step_timer += dt;
+            if (step_timer >= tempo) {
+                step_timer -= tempo;
+                step = (step + 1) & 15;
             }
-            int mixed = (int)out[i] + (int)c->samples[g_voices[v].pos++];
-            if (mixed > 32767) mixed = 32767;
-            if (mixed < -32768) mixed = -32768;
-            out[i] = (int16_t)mixed;
+
+            float note_env = 1.0f - (step_timer / tempo);
+            float fm = OST_MELODY[reg][step];
+            float fb = OST_BASS[reg][step >> 1];
+
+            float mix = 0.0f;
+            if (fm > 1.0f) {
+                phase_m += fm * dt;
+                if (phase_m >= 1.0f) phase_m -= 1.0f;
+                /* Warm acoustic-like triangle + sine blend */
+                float tri = (phase_m < 0.5f) ? (4.0f * phase_m - 1.0f) : (3.0f - 4.0f * phase_m);
+                mix += tri * 0.14f * note_env;
+            }
+            if (fb > 1.0f) {
+                phase_b += fb * dt;
+                if (phase_b >= 1.0f) phase_b -= 1.0f;
+                float sq = (phase_b < 0.5f) ? 1.0f : -1.0f;
+                mix += sq * 0.07f * (0.4f + 0.6f * note_env);
+            }
+
+            /* SFX Layer */
+            if (g_sfx_active) {
+                float st = g_sfx_time;
+                g_sfx_time += dt;
+                rng = rng * 1664525u + 1013904223u;
+                float noise = ((float)((rng >> 16) & 0xFFFF) / 32768.0f) - 1.0f;
+                float dur = (g_sfx_type == SFX_CANNON) ? 0.30f : 0.16f;
+                if (st >= dur) {
+                    g_sfx_active = 0;
+                } else {
+                    float env = 1.0f - (st / dur);
+                    float s = 0.0f;
+                    if (g_sfx_type == SFX_CANNON) s = (noise * 0.7f + sinf(6.28f * (110.0f - st * 180.0f) * st) * 0.5f) * env;
+                    else if (g_sfx_type == SFX_SWORD) s = (noise * 0.35f + sinf(6.28f * (700.0f + st * 1400.0f) * st) * 0.45f) * env;
+                    else if (g_sfx_type == SFX_GUN) s = noise * env * env * 0.85f;
+                    else if (g_sfx_type == SFX_COIN) s = sinf(6.28f * ((st < 0.07f) ? 987.0f : 1318.0f) * st) * env * 0.5f;
+                    else if (g_sfx_type == SFX_TALK) s = sinf(6.28f * (380.0f + st * 400.0f) * st) * env * 0.35f;
+                    else s = (noise * 0.5f + sinf(6.28f * 180.0f * st) * 0.4f) * env;
+                    mix += s * 0.42f;
+                }
+            }
+
+            if (mix > 0.95f) mix = 0.95f;
+            if (mix < -0.95f) mix = -0.95f;
+            int16_t samp = (int16_t)(mix * 28000.0f);
+            buf[i * 2]     = samp;
+            buf[i * 2 + 1] = samp;
         }
+        sceAudioOutputBlocking(g_audio_ch, PSP_AUDIO_VOLUME_MAX, buf);
     }
-}
-
-static void synth_clip(SfxId id) {
-    int dur_ms = 220;
-    if (id == SFX_CANNON) dur_ms = 360;
-    else if (id == SFX_LEVELUP) dur_ms = 450;
-    else if (id == SFX_SWORD) dur_ms = 140;
-
-    int len = (AUDIO_FREQ * dur_ms) / 1000;
-    int16_t *buf = (int16_t *)malloc((size_t)len * sizeof(int16_t));
-    if (!buf) return;
-
-    uint32_t rng = 1234567u + (uint32_t)id * 997u;
-    for (int i = 0; i < len; i++) {
-        float t = (float)i / (float)AUDIO_FREQ;
-        float env = 1.0f - ((float)i / (float)len);
-        rng = rng * 1664525u + 1013904223u;
-        float noise = ((float)((rng >> 16) & 0xFFFF) / 32768.0f) - 1.0f;
-        float sample = 0.0f;
-
-        switch (id) {
-            case SFX_CANNON:
-                sample = (noise * 0.7f + sinf(6.2831f * (90.0f - t * 140.0f) * t) * 0.6f) * env * env;
-                break;
-            case SFX_SWORD:
-                sample = (noise * 0.4f + sinf(6.2831f * (800.0f + t * 1200.0f) * t) * 0.5f) * env;
-                break;
-            case SFX_FLINTLOCK:
-                sample = (noise * 0.9f + sinf(6.2831f * 240.0f * t) * 0.3f) * env * env * env;
-                break;
-            case SFX_COIN: {
-                float f = (t < 0.08f) ? 987.7f : 1318.5f;
-                sample = sinf(6.2831f * f * t) * env * 0.6f;
-                break;
-            }
-            case SFX_DIG:
-                sample = noise * sinf(6.2831f * 16.0f * t) * env * 0.5f;
-                break;
-            case SFX_LEVELUP: {
-                float f = (t < 0.15f) ? 523.25f : ((t < 0.30f) ? 659.25f : 783.99f);
-                sample = sinf(6.2831f * f * t) * env * 0.65f;
-                break;
-            }
-            default:
-                sample = (noise * 0.5f + sinf(6.2831f * 150.0f * t) * 0.5f) * env;
-                break;
-        }
-        buf[i] = (int16_t)(sample * 14000.0f);
-    }
-    g_clips[id].samples = buf;
-    g_clips[id].length = len;
-}
-
-static void try_load_wav(SfxId id, const char *path) {
-    SDL_AudioSpec wav_spec;
-    Uint8 *wav_buf = NULL;
-    Uint32 wav_len = 0;
-    if (SDL_LoadWAV(path, &wav_spec, &wav_buf, &wav_len) != NULL) {
-        SDL_AudioCVT cvt;
-        if (SDL_BuildAudioCVT(&cvt, wav_spec.format, wav_spec.channels, wav_spec.freq,
-                              AUDIO_S16LSB, 1, AUDIO_FREQ) >= 0) {
-            cvt.len = (int)wav_len;
-            cvt.buf = (Uint8 *)malloc((size_t)(wav_len * (Uint32)cvt.len_mult));
-            if (cvt.buf) {
-                memcpy(cvt.buf, wav_buf, wav_len);
-                SDL_ConvertAudio(&cvt);
-                g_clips[id].samples = (int16_t *)cvt.buf;
-                g_clips[id].length = cvt.len_cvt / (int)sizeof(int16_t);
-                SDL_FreeWAV(wav_buf);
-                return;
-            }
-        }
-        SDL_FreeWAV(wav_buf);
-    }
-    synth_clip(id);
+    return 0;
 }
 
 void audio_init(void) {
-    static const char *paths[SFX_COUNT] = {
-        "assets/sounds/cannon.wav",
-        "assets/sounds/sword.wav",
-        "assets/sounds/flintlock.wav",
-        "assets/sounds/coin.wav",
-        "assets/sounds/dig.wav",
-        "assets/sounds/levelup.wav",
-        "assets/sounds/hit.wav"
-    };
-    memset(g_clips, 0, sizeof(g_clips));
-    memset(g_voices, 0, sizeof(g_voices));
-
-    for (int i = 0; i < SFX_COUNT; i++) {
-        try_load_wav((SfxId)i, paths[i]);
-    }
-
-    SDL_AudioSpec want, have;
-    SDL_zero(want);
-    want.freq = AUDIO_FREQ;
-    want.format = AUDIO_S16LSB;
-    want.channels = 1;
-    want.samples = 512;
-    want.callback = audio_callback;
-
-    g_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (g_dev > 0) {
-        SDL_PauseAudioDevice(g_dev, 0);
+    g_audio_ch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, AUDIO_SAMPLES, PSP_AUDIO_FORMAT_STEREO);
+    if (g_audio_ch < 0) return;
+    g_audio_running = 1;
+    g_audio_thid = sceKernelCreateThread("ost_thread", audio_thread, 0x12, 0x4000, 0, NULL);
+    if (g_audio_thid >= 0) {
+        sceKernelStartThread(g_audio_thid, 0, NULL);
     }
 }
 
-void audio_play(SfxId id) {
-    if (g_dev == 0 || id < 0 || id >= SFX_COUNT) return;
-    SDL_LockAudioDevice(g_dev);
-    for (int v = 0; v < MAX_VOICES; v++) {
-        if (!g_voices[v].active) {
-            g_voices[v].clip_id = (int)id;
-            g_voices[v].pos = 0;
-            g_voices[v].active = 1;
-            break;
-        }
-    }
-    SDL_UnlockAudioDevice(g_dev);
+void audio_set_region(RegionId reg) {
+    g_current_region = (int)reg;
+}
+
+void audio_play_sfx(SfxType sfx) {
+    g_sfx_type = (int)sfx;
+    g_sfx_time = 0.0f;
+    g_sfx_active = 1;
 }
 
 void audio_shutdown(void) {
-    if (g_dev > 0) {
-        SDL_CloseAudioDevice(g_dev);
-        g_dev = 0;
-    }
-    for (int i = 0; i < SFX_COUNT; i++) {
-        free(g_clips[i].samples);
-        g_clips[i].samples = NULL;
+    g_audio_running = 0;
+    if (g_audio_ch >= 0) {
+        sceAudioChRelease(g_audio_ch);
+        g_audio_ch = -1;
     }
 }
