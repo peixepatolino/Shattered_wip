@@ -14,10 +14,14 @@
 #define MAX_BASE_ISLANDS 20
 #define MAX_ISLANDS (MAX_MAJOR_ISLANDS + MAX_BASE_ISLANDS)
 #define MAX_BURIED_BOOTY 32
-#define MAX_ENEMIES 16
+#define MAX_ENEMIES 12
 #define MAX_PROJECTILES 48
 #define MAX_SIDEQUESTS 6
 #define MAX_LAND_FOES 8
+
+/* ABGR8888 color macro for PSP GU */
+#define COL_RGBA(r, g, b, a) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(r))
+#define COL_RGB(r, g, b)     COL_RGBA(r, g, b, 255)
 
 typedef enum {
     GEO_CRESCENT_BAY = 0,
@@ -32,10 +36,10 @@ typedef enum {
 } GeoType;
 
 typedef enum {
-    REGION_NW = 0, /* Emerald Shallows */
-    REGION_NE = 1, /* Sovereign Strait */
-    REGION_SW = 2, /* Shattered Shoals */
-    REGION_SE = 3  /* Ashen Maw */
+    REGION_NW = 0,
+    REGION_NE = 1,
+    REGION_SW = 2,
+    REGION_SE = 3
 } RegionId;
 
 typedef enum {
@@ -46,12 +50,12 @@ typedef enum {
 
 typedef enum {
     STATE_TITLE = 0,
+    STATE_TUTORIAL,
     STATE_CHAR_CREATE,
     STATE_SAILING,
     STATE_ON_FOOT,
     STATE_PORT_MENU,
     STATE_WORLD_MAP,
-    STATE_SKILL_MENU,
     STATE_QUEST_LOG
 } GameState;
 
@@ -67,7 +71,6 @@ typedef struct {
     bool has_corsair_hub;
     bool has_village;
     char village_name[32];
-    int village_loot_timer; /* >0 if recently looted */
     bool base_settled;
     int base_stash_booty;
     uint32_t seed;
@@ -76,7 +79,7 @@ typedef struct {
 typedef struct {
     bool active;
     int island_id;
-    float x, y; /* world coords or local island coords */
+    float x, y;
     int value;
 } BuriedBooty;
 
@@ -93,14 +96,12 @@ typedef struct {
 } SideQuest;
 
 typedef struct {
-    /* Character Creation */
     char name[24];
     int skin_idx;
     int hat_idx;
     int coat_idx;
-    int trait_idx; /* 0: Navigator, 1: Duelist, 2: Smuggler */
+    int trait_idx;
 
-    /* World & Mode Position */
     float ship_x, ship_y;
     float ship_angle;
     float ship_speed;
@@ -108,7 +109,6 @@ typedef struct {
     float foot_x, foot_y;
     float foot_angle;
 
-    /* Stats & Progression */
     int hp, max_hp;
     int ship_hp, ship_max_hp;
     int gold;
@@ -119,26 +119,23 @@ typedef struct {
     int xp;
     int skill_points;
 
-    /* Skill Trees (0..5 each) */
-    int skill_seafaring;   /* Speed & cannon reload */
-    int skill_swashbuckler;/* Sword/gun dmg & max HP */
-    int skill_infamy;      /* Booty sell bonus & loot */
+    int skill_seafaring;
+    int skill_swashbuckler;
+    int skill_infamy;
 
-    /* Gear & Ship Tiers (0..2) and Upgrades (1..5) */
-    int ship_class;        /* 0: Sloop, 1: Brigantine, 2: Galleon */
-    int sword_tier;        /* 0: Rusty Cutlass, 1: Steel Saber, 2: Sovereign Blade */
-    int gun_tier;          /* 0: Flintlock, 1: Twin Pistols, 2: Blunderbuss */
-    int outfit_tier;       /* 0: Deckhand, 1: Buccaneer Coat, 2: Admiral Regalia */
+    int ship_class;
+    int sword_tier;
+    int gun_tier;
+    int outfit_tier;
 
-    int upg_hull;          /* 1..5 */
-    int upg_sails;         /* 1..5 */
-    int upg_cannons;       /* 1..5 */
-    int upg_weapons;       /* 1..5 */
+    int upg_hull;
+    int upg_sails;
+    int upg_cannons;
+    int upg_weapons;
 
-    /* Story & Persistence */
-    int story_chapter;     /* 0..5 (5 = Sovereign defeated) */
-    int compass_shards;    /* 0..4 */
-    int home_base_island;  /* -1 if none */
+    int story_chapter;
+    int compass_shards;
+    int home_base_island;
 } PlayerData;
 
 typedef struct {
@@ -182,7 +179,7 @@ typedef struct {
     SideQuest quests[MAX_SIDEQUESTS];
 } SaveFileData;
 
-#define SAVE_MAGIC 0x53525053 /* 'SRPS' */
-#define SAVE_VERSION 1
+#define SAVE_MAGIC 0x53523344 /* 'SR3D' */
+#define SAVE_VERSION 2
 
 #endif

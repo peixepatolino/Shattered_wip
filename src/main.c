@@ -1,48 +1,41 @@
-#define SDL_MAIN_HANDLED
-#include <SDL2/SDL.h>
+#include <pspkernel.h>
+#include <pspctrl.h>
+#include <pspdisplay.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
-#ifdef PSP
-#include <pspkernel.h>
-PSP_MODULE_INFO("ShatteredReaches3D", 0, 1, 0);
-PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
-#endif
-
 #include "types.h"
-#include "font.h"
-#include "audio.h"
-#include "models.h"
+#include "gfx3d.h"
 #include "world.h"
 
-/* PSP SDL2 Joystick Button Indices */
-enum {
-    BTN_TRIANGLE = 0,
-    BTN_CIRCLE   = 1,
-    BTN_CROSS    = 2,
-    BTN_SQUARE   = 3,
-    BTN_L        = 4,
-    BTN_R        = 5,
-    BTN_DOWN     = 6,
-    BTN_LEFT     = 7,
-    BTN_UP       = 8,
-    BTN_RIGHT    = 9,
-    BTN_SELECT   = 10,
-    BTN_START    = 11,
-    BTN_COUNT    = 12
-};
+PSP_MODULE_INFO("ShatteredReaches3D", 0, 2, 0);
+PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 
-typedef struct {
-    bool held[BTN_COUNT];
-    bool pressed[BTN_COUNT];
-    float axis_x;
-    float axis_y;
-} InputState;
+static int g_running = 1;
 
-static InputState g_in;
+static int exit_callback(int arg1, int arg2, void *common) {
+    (void)arg1; (void)arg2; (void)common;
+    g_running = 0;
+    return 0;
+}
+
+static int callback_thread(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    int cbid = sceKernelCreateCallback("Exit Callback", exit_callback, NULL);
+    sceKernelRegisterExitCallback(cbid);
+    sceKernelSleepThreadCB();
+    return 0;
+}
+
+static void setup_callbacks(void) {
+    int thid = sceKernelCreateThread("update_thread", callback_thread, 0x11, 0xFA0, 0, 0);
+    if (thid >= 0) sceKernelStartThread(thid, 0, 0);
+}
+
 static GameState g_state = STATE_TITLE;
+static GameState g_prev_state = STATE_TITLE;
 static int g_menu_idx = 0;
 static int g_port_tab = 0;
 static char g_toast[64] = "";
@@ -58,22 +51,40 @@ static float g_sword_anim = 0.0f;
 static float g_spawn_timer = 4.0f;
 static bool g_village_raided_this_visit = false;
 
+static unsigned int g_btn_held = 0;
+static unsigned int g_btn_pressed = 0;
+static float g_axis_x = 0.0f;
+static float g_axis_y = 0.0f;
+
 static const char *NAME_PRESETS[4] = { "CAPT. VANE", "ANNE BONNY", "RED RACKHAM", "DRAKE IRON" };
 static const char *TRAIT_NAMES[3]  = { "NAVIGATOR (+SPD)", "DUELIST (+DMG)", "SMUGGLER (+GOLD)" };
-static const SDL_Color SKIN_COLS[4] = {
-    {235, 195, 155, 255}, {205, 155, 110, 255}, {150, 100, 65, 255}, {95, 62, 42, 255}
+static const uint32_t SKIN_COLS[4] = {
+    COL_RGB(235, 195, 155), COL_RGB(205, 155, 110), COL_RGB(150, 100, 65), COL_RGB(95, 62, 42)
 };
-static const SDL_Color COAT_COLS[4] = {
-    {155, 32, 36, 255}, {28, 62, 128, 255}, {32, 118, 68, 255}, {58, 48, 68, 255}
+static const uint32_t COAT_COLS[4] = {
+    COL_RGB(165, 34, 38), COL_RGB(30, 68, 145), COL_RGB(32, 128, 72), COL_RGB(78, 52, 98)
 };
-static const SDL_Color HAT_COLS[4] = {
-    {35, 30, 32, 255}, {110, 62, 28, 255}, {180, 145, 50, 255}, {135, 25, 35, 255}
+static const uint32_t HAT_COLS[4] = {
+    COL_RGB(35, 30, 32), COL_RGB(115, 65, 28), COL_RGB(190, 150, 50), COL_RGB(145, 28, 38)
 };
 
 static void show_toast(const char *msg) {
     strncpy(g_toast, msg, sizeof(g_toast) - 1);
     g_toast[sizeof(g_toast) - 1] = '\0';
     g_toast_timer = 2.8f;
+}
+
+static void read_psp_input(void) {
+    SceCtrlData pad;
+    sceCtrlReadBufferPositive(&pad, 1);
+    unsigned int prev = g_btn_held;
+    g_btn_held = pad.Buttons;
+    g_btn_pressed = g_btn_held & (~prev);
+
+    int ax = (int)pad.Lx - 128;
+    int ay = (int)pad.Ly - 128;
+    g_axis_x = (abs(ax) > 22) ? ((float)ax / 128.0f) : 0.0f;
+    g_axis_y = (abs(ay) > 22) ? ((float)ay / 128.0f) : 0.0f;
 }
 
 static void update_quest_progress(int type, int island_id) {
@@ -86,7 +97,6 @@ static void update_quest_progress(int type, int island_id) {
                 q->completed = true;
                 g_player.gold += q->reward_gold;
                 world_add_xp(q->reward_xp);
-                audio_play(SFX_LEVELUP);
                 show_toast("SIDEQUEST COMPLETE! +GOLD & XP");
                 world_save_game();
             }
@@ -98,27 +108,27 @@ static void check_story_progress(int island_id, bool killed_boss) {
     if (g_player.story_chapter == 0 && island_id == 1) {
         g_player.story_chapter = 1; g_player.compass_shards = 1;
         g_player.gold += 200; world_add_xp(120);
-        audio_play(SFX_LEVELUP); show_toast("COMPASS SHARD 1 FOUND! ON TO SOVEREIGN CROWN");
+        show_toast("COMPASS SHARD 1 FOUND! ON TO SOVEREIGN CROWN");
         world_save_game();
     } else if (g_player.story_chapter == 1 && island_id == 2) {
         g_player.story_chapter = 2; g_player.compass_shards = 2;
         g_player.gold += 300; world_add_xp(160);
-        audio_play(SFX_LEVELUP); show_toast("COMPASS SHARD 2 FOUND! HEAD TO SMUGGLER'S HOOK");
+        show_toast("COMPASS SHARD 2 FOUND! HEAD TO SMUGGLER'S HOOK");
         world_save_game();
     } else if (g_player.story_chapter == 2 && island_id == 4) {
         g_player.story_chapter = 3; g_player.compass_shards = 3;
         g_player.gold += 400; world_add_xp(220);
-        audio_play(SFX_LEVELUP); show_toast("COMPASS SHARD 3 FOUND! SAIL TO CINDER PENINSULA");
+        show_toast("COMPASS SHARD 3 FOUND! SAIL TO CINDER PENINSULA");
         world_save_game();
     } else if (g_player.story_chapter == 3 && island_id == 6) {
         g_player.story_chapter = 4; g_player.compass_shards = 4;
         g_player.gold += 500; world_add_xp(300);
-        audio_play(SFX_LEVELUP); show_toast("ALL 4 SHARDS! SINK DREAD SOVEREIGN AT CALDERA!");
+        show_toast("ALL 4 SHARDS! SINK DREAD SOVEREIGN AT CALDERA!");
         world_save_game();
     } else if (g_player.story_chapter == 4 && killed_boss) {
         g_player.story_chapter = 5;
         g_player.gold += 1500; world_add_xp(600);
-        audio_play(SFX_LEVELUP); show_toast("VICTORY! YOU RULE THE SHATTERED REACHES!");
+        show_toast("VICTORY! YOU RULE THE SHATTERED REACHES!");
         world_save_game();
     }
 }
@@ -191,7 +201,6 @@ static void fire_projectile(float x, float y, float ang, float spd, bool from_pl
 
 static void enter_island_on_foot(int isl_id) {
     g_player.docked_island = isl_id;
-    /* Local 3D island arena: -120..120 in X and Y, player starts at south beach */
     g_player.foot_x = 0.0f;
     g_player.foot_y = 85.0f;
     g_player.foot_angle = -1.57f;
@@ -215,42 +224,6 @@ static void enter_island_on_foot(int isl_id) {
     g_state = STATE_ON_FOOT;
 }
 
-static void read_input(SDL_Joystick *joy) {
-    bool prev[BTN_COUNT];
-    memcpy(prev, g_in.held, sizeof(prev));
-    memset(g_in.held, 0, sizeof(g_in.held));
-    g_in.axis_x = 0.0f;
-    g_in.axis_y = 0.0f;
-
-    if (joy) {
-        for (int b = 0; b < BTN_COUNT; b++) {
-            if (SDL_JoystickGetButton(joy, b)) g_in.held[b] = true;
-        }
-        int ax = SDL_JoystickGetAxis(joy, 0);
-        int ay = SDL_JoystickGetAxis(joy, 1);
-        if (abs(ax) > 4500) g_in.axis_x = (float)ax / 32767.0f;
-        if (abs(ay) > 4500) g_in.axis_y = (float)ay / 32767.0f;
-    }
-
-    const Uint8 *ks = SDL_GetKeyboardState(NULL);
-    if (ks[SDL_SCANCODE_UP] || ks[SDL_SCANCODE_W])    g_in.held[BTN_UP] = true;
-    if (ks[SDL_SCANCODE_DOWN] || ks[SDL_SCANCODE_S])  g_in.held[BTN_DOWN] = true;
-    if (ks[SDL_SCANCODE_LEFT] || ks[SDL_SCANCODE_A])  g_in.held[BTN_LEFT] = true;
-    if (ks[SDL_SCANCODE_RIGHT] || ks[SDL_SCANCODE_D]) g_in.held[BTN_RIGHT] = true;
-    if (ks[SDL_SCANCODE_Z] || ks[SDL_SCANCODE_RETURN])g_in.held[BTN_CROSS] = true;
-    if (ks[SDL_SCANCODE_X] || ks[SDL_SCANCODE_ESCAPE])g_in.held[BTN_CIRCLE] = true;
-    if (ks[SDL_SCANCODE_C])                           g_in.held[BTN_SQUARE] = true;
-    if (ks[SDL_SCANCODE_V])                           g_in.held[BTN_TRIANGLE] = true;
-    if (ks[SDL_SCANCODE_Q])                           g_in.held[BTN_L] = true;
-    if (ks[SDL_SCANCODE_E] || ks[SDL_SCANCODE_SPACE]) g_in.held[BTN_R] = true;
-    if (ks[SDL_SCANCODE_M] || ks[SDL_SCANCODE_TAB])   g_in.held[BTN_SELECT] = true;
-    if (ks[SDL_SCANCODE_P])                           g_in.held[BTN_START] = true;
-
-    for (int b = 0; b < BTN_COUNT; b++) {
-        g_in.pressed[b] = (g_in.held[b] && !prev[b]);
-    }
-}
-
 static void settle_or_use_base(int isl_id) {
     Island *b = &g_islands[isl_id];
     if (b->is_major) return;
@@ -259,7 +232,6 @@ static void settle_or_use_base(int isl_id) {
             g_player.gold -= 300;
             b->base_settled = true;
             g_player.home_base_island = isl_id;
-            audio_play(SFX_LEVELUP);
             show_toast("PIRATE BASE BUILT! FREE REPAIRS & STASH");
             world_save_game();
         } else {
@@ -279,23 +251,22 @@ static void settle_or_use_base(int isl_id) {
         } else {
             show_toast("BASE VISIT: HULL & HP FULLY REPAIRED!");
         }
-        audio_play(SFX_COIN);
         world_save_game();
     }
 }
 
 static void update_sailing(float dt) {
-    float steer = g_in.axis_x;
-    if (g_in.held[BTN_LEFT])  steer = -1.0f;
-    if (g_in.held[BTN_RIGHT]) steer = 1.0f;
+    float steer = g_axis_x;
+    if (g_btn_held & PSP_CTRL_LEFT)  steer = -1.0f;
+    if (g_btn_held & PSP_CTRL_RIGHT) steer = 1.0f;
 
-    float throttle = -g_in.axis_y;
-    if (g_in.held[BTN_UP])   throttle = 1.0f;
-    if (g_in.held[BTN_DOWN]) throttle = -0.5f;
+    float throttle = -g_axis_y;
+    if (g_btn_held & PSP_CTRL_UP)   throttle = 1.0f;
+    if (g_btn_held & PSP_CTRL_DOWN) throttle = -0.5f;
 
     float max_spd = 75.0f + g_player.upg_sails * 12.0f + g_player.skill_seafaring * 8.0f
                     + (g_player.trait_idx == 0 ? 15.0f : 0.0f) - g_player.ship_class * 4.0f;
-    g_player.ship_angle += steer * 2.1f * dt;
+    g_player.ship_angle += steer * 2.0f * dt;
     g_player.ship_speed += throttle * 95.0f * dt;
     if (g_player.ship_speed > max_spd) g_player.ship_speed = max_spd;
     if (g_player.ship_speed < -25.0f)  g_player.ship_speed = -25.0f;
@@ -314,7 +285,7 @@ static void update_sailing(float dt) {
         float dx = g_player.ship_x - g_islands[i].x;
         float dy = g_player.ship_y - g_islands[i].y;
         float dist = sqrtf(dx * dx + dy * dy);
-        if (dist < g_islands[i].radius + 26.0f) {
+        if (dist < g_islands[i].radius + 28.0f) {
             near_isl = i;
             if (dist < g_islands[i].radius + 10.0f && dist > 0.1f) {
                 g_player.ship_x = g_islands[i].x + (dx / dist) * (g_islands[i].radius + 10.0f);
@@ -326,11 +297,11 @@ static void update_sailing(float dt) {
     }
 
     if (near_isl >= 0) {
-        if (g_in.pressed[BTN_CROSS]) {
+        if (g_btn_pressed & PSP_CTRL_CROSS) {
             enter_island_on_foot(near_isl);
             return;
         }
-        if (g_in.pressed[BTN_TRIANGLE]) {
+        if (g_btn_pressed & PSP_CTRL_TRIANGLE) {
             if (g_islands[near_isl].is_major) {
                 g_player.docked_island = near_isl;
                 g_port_tab = 0;
@@ -345,19 +316,18 @@ static void update_sailing(float dt) {
     }
 
     if (g_cannon_cd > 0.0f) g_cannon_cd -= dt;
-    if ((g_in.pressed[BTN_R] || g_in.pressed[BTN_L]) && g_cannon_cd <= 0.0f) {
+    if (((g_btn_pressed & PSP_CTRL_RTRIGGER) || (g_btn_pressed & PSP_CTRL_LTRIGGER)) && g_cannon_cd <= 0.0f) {
         int dmg = 20 + g_player.upg_cannons * 7 + g_player.ship_class * 8;
-        float aim = g_in.pressed[BTN_R] ? g_player.ship_angle : (g_player.ship_angle + 1.57f);
+        float aim = (g_btn_pressed & PSP_CTRL_RTRIGGER) ? g_player.ship_angle : (g_player.ship_angle + 1.57f);
         fire_projectile(g_player.ship_x, g_player.ship_y, aim, 220.0f, true, false, dmg);
         if (g_player.ship_class >= 1) {
             fire_projectile(g_player.ship_x, g_player.ship_y, aim + 0.12f, 220.0f, true, false, dmg);
         }
         g_cannon_cd = 0.65f - g_player.skill_seafaring * 0.06f;
         if (g_cannon_cd < 0.25f) g_cannon_cd = 0.25f;
-        audio_play(SFX_CANNON);
     }
 
-    /* RARE Random Encounters: 6% chance every 4 seconds (max 3 active) */
+    /* RARE Random Encounters: 6% chance every 4 seconds */
     g_spawn_timer -= dt;
     if (g_spawn_timer <= 0.0f) {
         g_spawn_timer = 4.0f;
@@ -406,7 +376,6 @@ static void update_sailing(float dt) {
             if (e->fire_cooldown <= 0.0f && dist < 190.0f) {
                 fire_projectile(e->x, e->y, target_ang, 155.0f, false, false, e->is_boss ? 18 : 10);
                 e->fire_cooldown = e->is_boss ? 1.4f : 2.3f;
-                audio_play(SFX_CANNON);
             }
         } else {
             e->x += cosf(e->angle) * (e->speed * 0.6f) * dt;
@@ -428,7 +397,6 @@ static void update_sailing(float dt) {
                 if (dx * dx + dy * dy < 24.0f * 24.0f) {
                     e->hp -= p->damage;
                     p->active = false;
-                    audio_play(SFX_HIT);
                     if (e->hp <= 0) {
                         e->active = false;
                         g_player.unsold_booty += e->booty_drop;
@@ -453,7 +421,6 @@ static void update_sailing(float dt) {
             if (dx * dx + dy * dy < 18.0f * 18.0f) {
                 g_player.ship_hp -= p->damage;
                 p->active = false;
-                audio_play(SFX_HIT);
                 if (g_player.ship_hp <= 0) {
                     int resp = (g_player.home_base_island >= 0) ? g_player.home_base_island : 0;
                     g_player.ship_x = g_islands[resp].x;
@@ -465,20 +432,20 @@ static void update_sailing(float dt) {
         }
     }
 
-    if (g_in.pressed[BTN_SELECT]) g_state = STATE_WORLD_MAP;
-    if (g_in.pressed[BTN_START])  { g_menu_idx = 0; g_state = STATE_QUEST_LOG; }
+    if (g_btn_pressed & PSP_CTRL_SELECT) g_state = STATE_WORLD_MAP;
+    if (g_btn_pressed & PSP_CTRL_START)  { g_menu_idx = 0; g_state = STATE_QUEST_LOG; }
 }
 
 static void update_on_foot(float dt) {
-    float turn = g_in.axis_x;
-    if (g_in.held[BTN_LEFT])  turn = -1.0f;
-    if (g_in.held[BTN_RIGHT]) turn = 1.0f;
+    float turn = g_axis_x;
+    if (g_btn_held & PSP_CTRL_LEFT)  turn = -1.0f;
+    if (g_btn_held & PSP_CTRL_RIGHT) turn = 1.0f;
 
-    float fwd = -g_in.axis_y;
-    if (g_in.held[BTN_UP])   fwd = 1.0f;
-    if (g_in.held[BTN_DOWN]) fwd = -0.7f;
+    float fwd = -g_axis_y;
+    if (g_btn_held & PSP_CTRL_UP)   fwd = 1.0f;
+    if (g_btn_held & PSP_CTRL_DOWN) fwd = -0.7f;
 
-    g_player.foot_angle += turn * 2.6f * dt;
+    g_player.foot_angle += turn * 2.5f * dt;
     g_player.foot_x += cosf(g_player.foot_angle) * fwd * 75.0f * dt;
     g_player.foot_y += sinf(g_player.foot_angle) * fwd * 75.0f * dt;
 
@@ -491,11 +458,9 @@ static void update_on_foot(float dt) {
     if (g_gun_cd > 0)   g_gun_cd -= dt;
     if (g_sword_anim > 0) g_sword_anim -= dt;
 
-    /* Sword Slash (CROSS) */
-    if (g_in.pressed[BTN_CROSS] && g_sword_cd <= 0.0f) {
+    if ((g_btn_pressed & PSP_CTRL_CROSS) && g_sword_cd <= 0.0f) {
         g_sword_cd = 0.35f;
         g_sword_anim = 0.20f;
-        audio_play(SFX_SWORD);
         int dmg = 24 + g_player.sword_tier * 12 + g_player.upg_weapons * 6
                   + g_player.skill_swashbuckler * 6 + (g_player.trait_idx == 1 ? 8 : 0);
         for (int i = 0; i < MAX_LAND_FOES; i++) {
@@ -503,23 +468,19 @@ static void update_on_foot(float dt) {
             float dx = g_foes[i].x - g_player.foot_x, dy = g_foes[i].y - g_player.foot_y;
             if (dx * dx + dy * dy < 32.0f * 32.0f) {
                 g_foes[i].hp -= dmg;
-                audio_play(SFX_HIT);
                 if (g_foes[i].hp <= 0) {
                     g_foes[i].active = false;
                     g_player.gold += 35;
                     g_player.unsold_booty += 45;
                     world_add_xp(30);
-                    audio_play(SFX_COIN);
                     show_toast("NPC DEFEATED! LOOTED +35G & +45 BOOTY!");
                 }
             }
         }
     }
 
-    /* Flintlock / Blunderbuss (CIRCLE) */
-    if (g_in.pressed[BTN_CIRCLE] && g_gun_cd <= 0.0f) {
+    if ((g_btn_pressed & PSP_CTRL_CIRCLE) && g_gun_cd <= 0.0f) {
         g_gun_cd = 0.70f;
-        audio_play(SFX_FLINTLOCK);
         int dmg = 30 + g_player.gun_tier * 14 + g_player.upg_weapons * 7;
         fire_projectile(g_player.foot_x, g_player.foot_y, g_player.foot_angle, 220.0f, true, true, dmg);
         if (g_player.gun_tier == 2) {
@@ -528,8 +489,7 @@ static void update_on_foot(float dt) {
         }
     }
 
-    /* Shovel: Dig up Booty, Loot Village, or Bury Unsold Booty (SQUARE) */
-    if (g_in.pressed[BTN_SQUARE]) {
+    if (g_btn_pressed & PSP_CTRL_SQUARE) {
         bool acted = false;
         for (int i = 0; i < MAX_BURIED_BOOTY; i++) {
             if (!g_buried[i].active || g_buried[i].island_id != g_player.docked_island) continue;
@@ -537,7 +497,6 @@ static void update_on_foot(float dt) {
             if (dx * dx + dy * dy < 28.0f * 28.0f) {
                 g_player.unsold_booty += g_buried[i].value;
                 g_buried[i].active = false;
-                audio_play(SFX_COIN);
                 show_toast("DUG UP BURIED BOOTY!");
                 update_quest_progress(1, g_player.docked_island);
                 world_save_game();
@@ -555,7 +514,6 @@ static void update_on_foot(float dt) {
                 g_player.is_corsair = false;
                 g_village_raided_this_visit = true;
                 world_add_xp(55);
-                audio_play(SFX_COIN);
                 show_toast("VILLAGE LOOTED! +BOOTY (+BOUNTY)");
                 update_quest_progress(2, g_player.docked_island);
                 world_save_game();
@@ -571,7 +529,6 @@ static void update_on_foot(float dt) {
                     g_buried[i].y = g_player.foot_y;
                     g_buried[i].value = g_player.unsold_booty;
                     g_player.unsold_booty = 0;
-                    audio_play(SFX_DIG);
                     show_toast("BOOTY SAFELY BURIED IN HOLE! SAVED!");
                     world_save_game();
                     break;
@@ -582,12 +539,10 @@ static void update_on_foot(float dt) {
         }
     }
 
-    /* Build / Use Base on Foot (R trigger on small islands) */
-    if (g_in.pressed[BTN_R] && !g_islands[g_player.docked_island].is_major) {
+    if ((g_btn_pressed & PSP_CTRL_RTRIGGER) && !g_islands[g_player.docked_island].is_major) {
         settle_or_use_base(g_player.docked_island);
     }
 
-    /* Update Killable Land NPCs */
     for (int i = 0; i < MAX_LAND_FOES; i++) {
         LandFoe *f = &g_foes[i];
         if (!f->active) continue;
@@ -603,7 +558,6 @@ static void update_on_foot(float dt) {
             if (dmg < 3) dmg = 3;
             g_player.hp -= dmg;
             f->attack_cd = 1.1f;
-            audio_play(SFX_HIT);
             if (g_player.hp <= 0) {
                 g_player.hp = g_player.max_hp;
                 g_player.docked_island = -1;
@@ -614,7 +568,6 @@ static void update_on_foot(float dt) {
         }
     }
 
-    /* Update Land Bullets */
     for (int i = 0; i < MAX_PROJECTILES; i++) {
         Projectile *p = &g_projs[i];
         if (!p->active || !p->is_land) continue;
@@ -626,13 +579,11 @@ static void update_on_foot(float dt) {
             if (dx * dx + dy * dy < 14.0f * 14.0f) {
                 g_foes[k].hp -= p->damage;
                 p->active = false;
-                audio_play(SFX_HIT);
                 if (g_foes[k].hp <= 0) {
                     g_foes[k].active = false;
                     g_player.gold += 35;
                     g_player.unsold_booty += 45;
                     world_add_xp(30);
-                    audio_play(SFX_COIN);
                     show_toast("NPC DEFEATED! LOOTED +35G & +45 BOOTY!");
                 }
                 break;
@@ -640,30 +591,33 @@ static void update_on_foot(float dt) {
         }
     }
 
-    /* Return to Ship (TRIANGLE) */
-    if (g_in.pressed[BTN_TRIANGLE]) {
+    if (g_btn_pressed & PSP_CTRL_TRIANGLE) {
         g_player.docked_island = -1;
         g_state = STATE_SAILING;
         world_save_game();
+    }
+    if (g_btn_pressed & PSP_CTRL_START) {
+        g_prev_state = STATE_ON_FOOT;
+        g_state = STATE_TUTORIAL;
     }
 }
 
 static void update_port_menu(void) {
     Island *isl = &g_islands[g_player.docked_island];
     int max_tabs = isl->has_corsair_hub ? 6 : 5;
-    if (g_in.pressed[BTN_L]) { g_port_tab = (g_port_tab + max_tabs - 1) % max_tabs; g_menu_idx = 0; }
-    if (g_in.pressed[BTN_R]) { g_port_tab = (g_port_tab + 1) % max_tabs; g_menu_idx = 0; }
-    if (g_in.pressed[BTN_UP])   g_menu_idx = (g_menu_idx + 2) % 3;
-    if (g_in.pressed[BTN_DOWN]) g_menu_idx = (g_menu_idx + 1) % 3;
+    if (g_btn_pressed & PSP_CTRL_LTRIGGER) { g_port_tab = (g_port_tab + max_tabs - 1) % max_tabs; g_menu_idx = 0; }
+    if (g_btn_pressed & PSP_CTRL_RTRIGGER) { g_port_tab = (g_port_tab + 1) % max_tabs; g_menu_idx = 0; }
+    if (g_btn_pressed & PSP_CTRL_UP)   g_menu_idx = (g_menu_idx + 2) % 3;
+    if (g_btn_pressed & PSP_CTRL_DOWN) g_menu_idx = (g_menu_idx + 1) % 3;
 
-    if (g_in.pressed[BTN_CIRCLE]) {
+    if (g_btn_pressed & PSP_CTRL_CIRCLE) {
         g_player.docked_island = -1;
         g_state = STATE_SAILING;
         world_save_game();
         return;
     }
 
-    if (g_in.pressed[BTN_CROSS]) {
+    if (g_btn_pressed & PSP_CTRL_CROSS) {
         if (g_port_tab == 0) {
             if (g_menu_idx == 0) {
                 if (g_player.unsold_booty > 0) {
@@ -671,7 +625,6 @@ static void update_port_menu(void) {
                     g_player.gold += g_player.unsold_booty + bonus;
                     world_add_xp(g_player.unsold_booty / 4);
                     g_player.unsold_booty = 0;
-                    audio_play(SFX_COIN);
                     show_toast("SOLD ALL BOOTY FOR GOLD!");
                     world_save_game();
                 } else show_toast("NO UNSOLD BOOTY TO SELL");
@@ -680,7 +633,6 @@ static void update_port_menu(void) {
                     g_player.gold -= 50;
                     g_player.ship_hp = g_player.ship_max_hp;
                     g_player.hp = g_player.max_hp;
-                    audio_play(SFX_COIN);
                     show_toast("SHIP & CREW FULLY REPAIRED!");
                 } else show_toast("NEED 50G TO REPAIR");
             } else {
@@ -695,21 +647,17 @@ static void update_port_menu(void) {
                 g_player.ship_class = g_menu_idx;
                 g_player.ship_max_hp = 120 + g_player.ship_class * 60 + g_player.upg_hull * 20;
                 g_player.ship_hp = g_player.ship_max_hp;
-                audio_play(SFX_LEVELUP);
                 show_toast("NEW SHIP PURCHASED!");
                 world_save_game();
             } else show_toast("ALREADY OWNED OR NEED MORE GOLD");
         } else if (g_port_tab == 2) {
             int cost = 200 + g_menu_idx * 250;
             if (g_menu_idx == 0 && g_player.sword_tier < 2 && g_player.gold >= 220) {
-                g_player.gold -= 220; g_player.sword_tier++;
-                audio_play(SFX_COIN); show_toast("BETTER SWORD EQUIPPED!");
+                g_player.gold -= 220; g_player.sword_tier++; show_toast("BETTER SWORD EQUIPPED!");
             } else if (g_menu_idx == 1 && g_player.gun_tier < 2 && g_player.gold >= 260) {
-                g_player.gold -= 260; g_player.gun_tier++;
-                audio_play(SFX_COIN); show_toast("BETTER FIREARM EQUIPPED!");
+                g_player.gold -= 260; g_player.gun_tier++; show_toast("BETTER FIREARM EQUIPPED!");
             } else if (g_menu_idx == 2 && g_player.gold >= cost) {
-                g_player.gold -= cost; g_player.upg_weapons++;
-                audio_play(SFX_COIN); show_toast("WEAPONS SHARPENED!");
+                g_player.gold -= cost; g_player.upg_weapons++; show_toast("WEAPONS SHARPENED!");
             } else show_toast("MAXED OR NEED MORE GOLD");
             world_save_game();
         } else if (g_port_tab == 3) {
@@ -718,119 +666,102 @@ static void update_port_menu(void) {
                 g_player.gold -= costs[g_menu_idx];
                 g_player.outfit_tier = g_menu_idx;
                 g_player.max_hp += 20; g_player.hp = g_player.max_hp;
-                audio_play(SFX_COIN); show_toast("NEW PIRATE OUTFIT EQUIPPED!");
+                show_toast("NEW PIRATE OUTFIT EQUIPPED!");
                 world_save_game();
             } else show_toast("ALREADY OWNED OR NEED MORE GOLD");
         } else if (g_port_tab == 4) {
             if (g_menu_idx == 0 && g_player.upg_hull < 5 && g_player.gold >= 160) {
                 g_player.gold -= 160; g_player.upg_hull++;
                 g_player.ship_max_hp += 25; g_player.ship_hp = g_player.ship_max_hp;
-                audio_play(SFX_LEVELUP); show_toast("HULL PLATING UPGRADED!");
+                show_toast("HULL PLATING UPGRADED!");
             } else if (g_menu_idx == 1 && g_player.upg_sails < 5 && g_player.gold >= 160) {
-                g_player.gold -= 160; g_player.upg_sails++;
-                audio_play(SFX_LEVELUP); show_toast("SAILS UPGRADED!");
+                g_player.gold -= 160; g_player.upg_sails++; show_toast("SAILS UPGRADED!");
             } else if (g_menu_idx == 2 && g_player.upg_cannons < 5 && g_player.gold >= 180) {
-                g_player.gold -= 180; g_player.upg_cannons++;
-                audio_play(SFX_LEVELUP); show_toast("CANNONS UPGRADED!");
+                g_player.gold -= 180; g_player.upg_cannons++; show_toast("CANNONS UPGRADED!");
             } else show_toast("MAX LEVEL OR NEED MORE GOLD");
             world_save_game();
         } else if (g_port_tab == 5) {
             if (g_menu_idx == 0) {
                 if (g_player.bounty > 0 && g_player.gold >= g_player.bounty) {
-                    g_player.gold -= g_player.bounty;
-                    g_player.bounty = 0;
-                    audio_play(SFX_COIN); show_toast("BOUNTY PAID IN FULL!");
-                    world_save_game();
+                    g_player.gold -= g_player.bounty; g_player.bounty = 0;
+                    show_toast("BOUNTY PAID IN FULL!"); world_save_game();
                 } else show_toast("NO BOUNTY OR NOT ENOUGH GOLD");
             } else if (g_menu_idx == 1) {
                 if (g_player.bounty == 0 && !g_player.is_corsair && g_player.gold >= 150) {
-                    g_player.gold -= 150;
-                    g_player.is_corsair = true;
-                    audio_play(SFX_LEVELUP); show_toast("YOU ARE NOW A LICENSED CORSAIR!");
-                    world_save_game();
+                    g_player.gold -= 150; g_player.is_corsair = true;
+                    show_toast("YOU ARE NOW A LICENSED CORSAIR!"); world_save_game();
                 } else show_toast("PAY BOUNTY FIRST & NEED 150G FEE");
             }
         }
     }
 }
 
-static void render_sailing_3d(SDL_Renderer *ren) {
+static void render_sailing_3d(void) {
     RegionId reg = world_get_region(g_player.ship_x, g_player.ship_y);
+    uint32_t sky[4] = {
+        COL_RGB(95, 185, 238), COL_RGB(78, 138, 210), COL_RGB(95, 168, 178), COL_RGB(98, 58, 72)
+    };
+    gfx_begin_frame(sky[reg]);
 
-    /* Third-person 3D camera behind and above the player's ship */
-    Camera3D cam;
-    cam.x = g_player.ship_x - cosf(g_player.ship_angle) * 52.0f;
-    cam.y = g_player.ship_y - sinf(g_player.ship_angle) * 52.0f;
-    cam.z = 26.0f;
-    cam.yaw = g_player.ship_angle;
-    cam.pitch = -0.22f;
-    cam.fov = 260.0f;
+    /* Real Hardware 3D Third-Person Camera behind the Ship */
+    float ex = g_player.ship_x - cosf(g_player.ship_angle) * 56.0f;
+    float ez = g_player.ship_y - sinf(g_player.ship_angle) * 56.0f;
+    float cx = g_player.ship_x + cosf(g_player.ship_angle) * 20.0f;
+    float cz = g_player.ship_y + sinf(g_player.ship_angle) * 20.0f;
+    gfx_set_camera(ex, 26.0f, ez, cx, 7.0f, cz);
 
-    r3d_draw_ocean_and_sky(ren, &cam, reg);
-    r3d_begin_frame(&cam);
+    gfx_draw_ocean(g_player.ship_x, g_player.ship_y, reg);
 
-    /* Add 3D Islands */
     int near_isl = -1;
     for (int i = 0; i < MAX_ISLANDS; i++) {
-        r3d_add_island(&g_islands[i]);
+        gfx_draw_island(&g_islands[i], g_player.ship_x, g_player.ship_y);
         float dx = g_player.ship_x - g_islands[i].x, dy = g_player.ship_y - g_islands[i].y;
-        if (sqrtf(dx * dx + dy * dy) < g_islands[i].radius + 26.0f) near_isl = i;
+        if (sqrtf(dx * dx + dy * dy) < g_islands[i].radius + 28.0f) near_isl = i;
     }
 
-    /* Add 3D Enemy Ships */
     for (int i = 0; i < MAX_ENEMIES; i++) {
         if (!g_enemies[i].active) continue;
-        SDL_Color hull = (g_enemies[i].faction == FACTION_MARINE) ? (SDL_Color){45, 70, 140, 255}
-                       : ((g_enemies[i].faction == FACTION_CORSAIR) ? (SDL_Color){165, 130, 40, 255}
-                                                                    : (SDL_Color){95, 35, 35, 255});
-        SDL_Color sail = g_enemies[i].is_boss ? (SDL_Color){220, 40, 40, 255} : (SDL_Color){230, 225, 210, 255};
-        r3d_add_ship(g_enemies[i].x, g_enemies[i].y, 0.0f, g_enemies[i].angle,
-                     g_enemies[i].is_boss ? 1.5f : 1.0f, hull, sail, g_enemies[i].is_boss ? 2 : 0);
+        uint32_t hull = (g_enemies[i].faction == FACTION_MARINE) ? COL_RGB(45, 70, 145)
+                      : ((g_enemies[i].faction == FACTION_CORSAIR) ? COL_RGB(170, 135, 42) : COL_RGB(105, 36, 36));
+        uint32_t sail = g_enemies[i].is_boss ? COL_RGB(220, 42, 42) : COL_RGB(235, 228, 212);
+        gfx_draw_ship(g_enemies[i].x, g_enemies[i].y, g_enemies[i].angle,
+                      g_enemies[i].is_boss ? 1.5f : 1.0f, hull, sail, g_enemies[i].is_boss ? 2 : 0);
     }
 
-    /* Add 3D Player Ship */
-    SDL_Color p_hull = {128, 78, 40, 255};
-    SDL_Color p_sail = g_player.is_corsair ? (SDL_Color){175, 215, 255, 255} : (SDL_Color){248, 240, 220, 255};
-    r3d_add_ship(g_player.ship_x, g_player.ship_y, 0.0f, g_player.ship_angle, 1.0f, p_hull, p_sail, g_player.ship_class);
+    uint32_t p_sail = g_player.is_corsair ? COL_RGB(175, 218, 255) : COL_RGB(248, 240, 220);
+    gfx_draw_ship(g_player.ship_x, g_player.ship_y, g_player.ship_angle, 1.0f, COL_RGB(132, 82, 44), p_sail, g_player.ship_class);
 
-    /* Add 3D Cannonballs */
     for (int i = 0; i < MAX_PROJECTILES; i++) {
         if (!g_projs[i].active || g_projs[i].is_land) continue;
-        r3d_push_box((Vec3){g_projs[i].x, g_projs[i].y, 6.0f}, 3.0f, 3.0f, 3.0f, 0.0f, (SDL_Color){25, 25, 25, 255});
+        gfx_draw_box(g_projs[i].x, 6.0f, g_projs[i].y, 3.0f, 3.0f, 3.0f, 0.0f, COL_RGB(25, 25, 25));
     }
 
-    r3d_flush(ren);
+    /* 2D Hardware UI Overlay */
+    gfx_begin_2d();
 
-    /* Floating 3D-Projected Health Bars above Enemy Ships */
     for (int i = 0; i < MAX_ENEMIES; i++) {
         if (!g_enemies[i].active) continue;
-        float sx, sy, sz;
-        if (r3d_project_point(&cam, (Vec3){g_enemies[i].x, g_enemies[i].y, 28.0f}, &sx, &sy, &sz)) {
-            r3d_draw_health_bar(ren, (int)sx - 18, (int)sy - 6, 36, 5, g_enemies[i].hp, g_enemies[i].max_hp);
+        float sx, sy;
+        if (gfx_project_to_2d(g_enemies[i].x, 28.0f, g_enemies[i].y, &sx, &sy)) {
+            gfx_health_bar_2d((int)sx - 18, (int)sy - 6, 36, 5, g_enemies[i].hp, g_enemies[i].max_hp);
         }
     }
 
-    /* Top HUD Bar + Player Ship Health Bar */
-    SDL_Rect topbar = {0, 0, SCREEN_W, 28};
-    SDL_SetRenderDrawColor(ren, 12, 22, 32, 230);
-    SDL_RenderFillRect(ren, &topbar);
-
-    draw_text(ren, 6, 5, "SHIP HP", 1, 240, 240, 240);
-    r3d_draw_health_bar(ren, 54, 4, 84, 8, g_player.ship_hp, g_player.ship_max_hp);
+    gfx_rect_2d(0, 0, SCREEN_W, 28, COL_RGBA(12, 22, 34, 210));
+    gfx_text_2d(6, 5, "SHIP", 1, COL_RGB(240, 240, 240));
+    gfx_health_bar_2d(36, 4, 78, 8, g_player.ship_hp, g_player.ship_max_hp);
 
     char hud[96], grid[4];
     world_grid_coord(g_player.ship_x, g_player.ship_y, grid);
-    snprintf(hud, sizeof(hud), "GOLD:%d  BOOTY:%d  BNTY:%d  LV:%d [%s]",
+    snprintf(hud, sizeof(hud), "G:%d  BOOTY:%d  BNTY:%d  LV:%d [%s]",
              g_player.gold, g_player.unsold_booty, g_player.bounty, g_player.level, grid);
-    draw_text(ren, 148, 5, hud, 1, 248, 228, 160);
-    draw_text(ren, 6, 17, world_region_name(reg), 1, 150, 210, 230);
-    draw_text(ren, 270, 17, g_player.is_corsair ? "ROLE: CORSAIR" : "ROLE: PIRATE", 1,
-              g_player.is_corsair ? 120 : 240, g_player.is_corsair ? 210 : 120, 110);
+    gfx_text_2d(122, 5, hud, 1, COL_RGB(250, 228, 145));
+    gfx_text_2d(6, 17, world_region_name(reg), 1, COL_RGB(145, 215, 235));
+    gfx_text_2d(275, 17, g_player.is_corsair ? "ROLE: CORSAIR" : "ROLE: PIRATE", 1,
+                g_player.is_corsair ? COL_RGB(120, 210, 255) : COL_RGB(245, 125, 115));
 
     if (near_isl >= 0) {
-        SDL_Rect box = {16, SCREEN_H - 36, SCREEN_W - 32, 28};
-        SDL_SetRenderDrawColor(ren, 16, 26, 36, 230);
-        SDL_RenderFillRect(ren, &box);
+        gfx_rect_2d(16, SCREEN_H - 36, SCREEN_W - 32, 28, COL_RGBA(16, 26, 38, 220));
         char prompt[96];
         if (g_islands[near_isl].is_major) {
             snprintf(prompt, sizeof(prompt), "%s: [X] GET OFF BOAT   [^] DOCK SHOPS", g_islands[near_isl].name);
@@ -839,171 +770,179 @@ static void render_sailing_3d(SDL_Renderer *ren) {
                      g_islands[near_isl].name,
                      g_islands[near_isl].base_settled ? "USE BASE" : "BUILD BASE (300G)");
         }
-        draw_text(ren, 24, SCREEN_H - 26, prompt, 1, 255, 235, 130);
+        gfx_text_2d(24, SCREEN_H - 26, prompt, 1, COL_RGB(255, 235, 130));
     } else {
-        draw_text(ren, 8, SCREEN_H - 12, "[R/L] CANNON  [SEL] MAP  [START] QUESTS/SKILLS", 1, 210, 225, 235);
+        gfx_rect_2d(0, SCREEN_H - 16, SCREEN_W, 16, COL_RGBA(12, 22, 34, 180));
+        gfx_text_2d(8, SCREEN_H - 12, "[R/L] CANNON  [SEL] MAP  [START] QUESTS/CONTROLS", 1, COL_RGB(220, 230, 240));
     }
 }
 
-static void render_on_foot_3d(SDL_Renderer *ren) {
+static void render_on_foot_3d(void) {
     Island *isl = &g_islands[g_player.docked_island];
+    uint32_t sky[4] = {
+        COL_RGB(95, 185, 238), COL_RGB(78, 138, 210), COL_RGB(95, 168, 178), COL_RGB(98, 58, 72)
+    };
+    gfx_begin_frame(sky[isl->region]);
 
-    /* Third-person 3D camera behind the pirate */
-    Camera3D cam;
-    cam.x = g_player.foot_x - cosf(g_player.foot_angle) * 42.0f;
-    cam.y = g_player.foot_y - sinf(g_player.foot_angle) * 42.0f;
-    cam.z = 22.0f;
-    cam.yaw = g_player.foot_angle;
-    cam.pitch = -0.24f;
-    cam.fov = 260.0f;
+    float ex = g_player.foot_x - cosf(g_player.foot_angle) * 44.0f;
+    float ez = g_player.foot_y - sinf(g_player.foot_angle) * 44.0f;
+    float cx = g_player.foot_x + cosf(g_player.foot_angle) * 14.0f;
+    float cz = g_player.foot_y + sinf(g_player.foot_angle) * 14.0f;
+    gfx_set_camera(ex, 22.0f, ez, cx, 7.0f, cz);
 
-    r3d_draw_ocean_and_sky(ren, &cam, isl->region);
-    r3d_begin_frame(&cam);
+    gfx_draw_ocean(0.0f, 0.0f, isl->region);
 
-    /* 3D Island Ground (Sand Beach + Grass/Volcanic Center) */
-    SDL_Color sand  = (isl->region == REGION_SE) ? (SDL_Color){92, 84, 88, 255}  : (SDL_Color){224, 198, 138, 255};
-    SDL_Color grass = (isl->region == REGION_SE) ? (SDL_Color){68, 56, 60, 255}  : (SDL_Color){92, 148, 66, 255};
-    r3d_push_quad((Vec3){-125, -125, 0}, (Vec3){125, -125, 0}, (Vec3){125, 125, 0}, (Vec3){-125, 125, 0}, sand);
-    r3d_push_quad((Vec3){-88, -88, 0.5f}, (Vec3){88, -88, 0.5f}, (Vec3){88, 88, 0.5f}, (Vec3){-88, 88, 0.5f}, grass);
+    uint32_t sand  = (isl->region == REGION_SE) ? COL_RGB(96, 86, 90)  : COL_RGB(224, 198, 138);
+    uint32_t grass = (isl->region == REGION_SE) ? COL_RGB(68, 56, 62)  : COL_RGB(92, 150, 66);
+    gfx_draw_ground_plane(0.0f, 0.0f, 125.0f, 0.3f, sand);
+    gfx_draw_ground_plane(0.0f, 0.0f, 88.0f,  0.6f, grass);
 
-    /* Docked Player Boat visible at the South Beach! */
-    r3d_add_ship(0.0f, 135.0f, 0.0f, 0.0f, 0.9f, (SDL_Color){128, 78, 40, 255}, (SDL_Color){248, 240, 220, 255}, g_player.ship_class);
+    /* Docked Boat at South Beach */
+    gfx_draw_ship(0.0f, 138.0f, 0.0f, 0.9f, COL_RGB(132, 82, 44), COL_RGB(248, 240, 220), g_player.ship_class);
 
-    /* Palm Trees */
-    r3d_add_palm(-70.0f, -60.0f, 0.5f);
-    r3d_add_palm( 75.0f,  45.0f, 0.5f);
-    r3d_add_palm(-65.0f,  55.0f, 0.5f);
+    gfx_draw_palm(-70.0f, 0.6f, -60.0f);
+    gfx_draw_palm( 75.0f, 0.6f,  45.0f);
+    gfx_draw_palm(-65.0f, 0.6f,  55.0f);
 
-    /* Village Building & Loot Chest on Major Islands */
     if (isl->has_village) {
-        r3d_add_house(45.0f, -65.0f, 0.5f, 0.0f, (SDL_Color){215, 200, 175, 255}, (SDL_Color){165, 52, 42, 255});
+        gfx_draw_house(45.0f, 0.6f, -65.0f, 0.0f, COL_RGB(220, 204, 178), COL_RGB(168, 52, 42));
         if (!g_village_raided_this_visit) {
-            r3d_push_box((Vec3){45.0f, -50.0f, 3.0f}, 7.0f, 5.0f, 5.0f, 0.0f, (SDL_Color){240, 190, 45, 255});
+            gfx_draw_box(45.0f, 3.0f, -50.0f, 7.0f, 5.0f, 5.0f, 0.0f, COL_RGB(240, 190, 45));
         }
     }
 
-    /* Settled 3D Pirate Base Fort on Small Islands */
     if (isl->base_settled) {
-        r3d_add_house(-40.0f, -40.0f, 0.5f, 0.3f, (SDL_Color){125, 86, 52, 255}, (SDL_Color){16, 185, 129, 255});
+        gfx_draw_house(-40.0f, 0.6f, -40.0f, 0.3f, COL_RGB(128, 86, 52), COL_RGB(16, 185, 129));
     }
 
-    /* Buried Booty Dirt Mounds with Red Markers */
     for (int i = 0; i < MAX_BURIED_BOOTY; i++) {
         if (g_buried[i].active && g_buried[i].island_id == g_player.docked_island) {
-            r3d_push_box((Vec3){g_buried[i].x, g_buried[i].y, 1.2f}, 8.0f, 8.0f, 2.0f, 0.78f, (SDL_Color){135, 88, 48, 255});
-            r3d_push_box((Vec3){g_buried[i].x, g_buried[i].y, 2.6f}, 4.0f, 4.0f, 1.5f, 0.78f, (SDL_Color){225, 45, 45, 255});
+            gfx_draw_box(g_buried[i].x, 1.4f, g_buried[i].y, 8.0f, 2.0f, 8.0f, 0.78f, COL_RGB(135, 88, 48));
+            gfx_draw_box(g_buried[i].x, 2.8f, g_buried[i].y, 4.0f, 1.5f, 4.0f, 0.78f, COL_RGB(230, 45, 45));
         }
     }
 
-    /* Killable 3D NPCs */
     for (int i = 0; i < MAX_LAND_FOES; i++) {
         if (!g_foes[i].active) continue;
         float yaw = atan2f(g_player.foot_y - g_foes[i].y, g_player.foot_x - g_foes[i].x);
-        SDL_Color coat = g_foes[i].is_guard ? (SDL_Color){38, 65, 165, 255} : (SDL_Color){165, 42, 42, 255};
-        r3d_add_pirate(g_foes[i].x, g_foes[i].y, 0.5f, yaw, (SDL_Color){220, 175, 135, 255}, coat, (SDL_Color){35, 35, 40, 255}, false);
+        uint32_t coat = g_foes[i].is_guard ? COL_RGB(40, 68, 170) : COL_RGB(170, 42, 42);
+        gfx_draw_pirate(g_foes[i].x, 0.6f, g_foes[i].y, yaw, COL_RGB(220, 175, 135), coat, COL_RGB(35, 35, 40), false);
     }
 
-    /* 3D Player Pirate */
-    r3d_add_pirate(g_player.foot_x, g_player.foot_y, 0.5f, g_player.foot_angle,
-                   SKIN_COLS[g_player.skin_idx], COAT_COLS[g_player.coat_idx], HAT_COLS[g_player.hat_idx], g_sword_anim > 0.0f);
+    gfx_draw_pirate(g_player.foot_x, 0.6f, g_player.foot_y, g_player.foot_angle,
+                    SKIN_COLS[g_player.skin_idx], COAT_COLS[g_player.coat_idx], HAT_COLS[g_player.hat_idx], g_sword_anim > 0.0f);
 
-    /* Flintlock Bullets */
     for (int i = 0; i < MAX_PROJECTILES; i++) {
         if (!g_projs[i].active || !g_projs[i].is_land) continue;
-        r3d_push_box((Vec3){g_projs[i].x, g_projs[i].y, 6.0f}, 2.0f, 2.0f, 2.0f, 0.0f, (SDL_Color){255, 235, 110, 255});
+        gfx_draw_box(g_projs[i].x, 6.0f, g_projs[i].y, 2.0f, 2.0f, 2.0f, 0.0f, COL_RGB(255, 235, 110));
     }
 
-    r3d_flush(ren);
+    /* 2D Hardware UI */
+    gfx_begin_2d();
 
-    /* Floating Health Bars above Killable NPCs */
     for (int i = 0; i < MAX_LAND_FOES; i++) {
         if (!g_foes[i].active) continue;
-        float sx, sy, sz;
-        if (r3d_project_point(&cam, (Vec3){g_foes[i].x, g_foes[i].y, 16.0f}, &sx, &sy, &sz)) {
-            r3d_draw_health_bar(ren, (int)sx - 14, (int)sy - 4, 28, 4, g_foes[i].hp, g_foes[i].max_hp);
+        float sx, sy;
+        if (gfx_project_to_2d(g_foes[i].x, 16.0f, g_foes[i].y, &sx, &sy)) {
+            gfx_health_bar_2d((int)sx - 14, (int)sy - 4, 28, 4, g_foes[i].hp, g_foes[i].max_hp);
         }
     }
 
-    /* Top HUD + Player Health Bar */
-    SDL_Rect top = {0, 0, SCREEN_W, 22};
-    SDL_SetRenderDrawColor(ren, 12, 22, 32, 230);
-    SDL_RenderFillRect(ren, &top);
-    draw_text(ren, 6, 7, "HP", 1, 240, 240, 240);
-    r3d_draw_health_bar(ren, 24, 6, 78, 8, g_player.hp, g_player.max_hp);
+    gfx_rect_2d(0, 0, SCREEN_W, 22, COL_RGBA(12, 22, 34, 210));
+    gfx_text_2d(6, 7, "HP", 1, COL_RGB(240, 240, 240));
+    gfx_health_bar_2d(24, 6, 78, 8, g_player.hp, g_player.max_hp);
 
     char h[96];
     snprintf(h, sizeof(h), "%s | BOOTY:%d | GOLD:%d", isl->name, g_player.unsold_booty, g_player.gold);
-    draw_text(ren, 112, 7, h, 1, 250, 230, 150);
+    gfx_text_2d(112, 7, h, 1, COL_RGB(250, 230, 150));
 
+    gfx_rect_2d(0, SCREEN_H - 16, SCREEN_W, 16, COL_RGBA(12, 22, 34, 195));
     if (isl->is_major) {
-        draw_text(ren, 6, SCREEN_H - 12, "[X] SWORD  [O] GUN  [[]] BURY/DIG/LOOT  [^] BOAT", 1, 245, 245, 245);
+        gfx_text_2d(6, SCREEN_H - 12, "[X] SWORD  [O] GUN  [[]] BURY/DIG/LOOT  [^] BOAT", 1, COL_RGB(245, 245, 245));
     } else {
-        draw_text(ren, 6, SCREEN_H - 12, "[X] SWORD [O] GUN [[]] BURY/DIG [R] BASE [^] BOAT", 1, 245, 245, 245);
+        gfx_text_2d(6, SCREEN_H - 12, "[X] SWORD [O] GUN [[]] BURY/DIG [R] BASE [^] BOAT", 1, COL_RGB(245, 245, 245));
     }
 }
 
-static void render_world_map(SDL_Renderer *ren) {
-    SDL_SetRenderDrawColor(ren, 12, 24, 38, 255);
-    SDL_RenderClear(ren);
+static void render_tutorial(void) {
+    gfx_begin_frame(COL_RGB(14, 24, 38));
+    gfx_begin_2d();
+    gfx_rect_2d(14, 10, SCREEN_W - 28, SCREEN_H - 20, COL_RGBA(20, 32, 48, 240));
+    gfx_text_2d(118, 18, "CONTROLS TUTORIAL", 2, COL_RGB(250, 215, 110));
+
+    gfx_text_2d(24, 46, "=== SAILING (3D SEA) ===", 1, COL_RGB(120, 215, 245));
+    gfx_text_2d(24, 58, "ANALOG / D-PAD : STEER & SAIL YOUR SHIP", 1, COL_RGB(235, 235, 235));
+    gfx_text_2d(24, 69, "R / L TRIGGER  : FIRE CANNONS (FORWARD / SIDE)", 1, COL_RGB(235, 235, 235));
+    gfx_text_2d(24, 80, "CROSS [X]      : GET OFF BOAT ONTO NEARBY ISLAND", 1, COL_RGB(235, 235, 235));
+    gfx_text_2d(24, 91, "TRIANGLE [^]   : DOCK AT SHOPS OR BUILD BASE (300G)", 1, COL_RGB(235, 235, 235));
+    gfx_text_2d(24, 102,"SELECT / START : 28-ISLAND MAP / QUESTS & SKILLS", 1, COL_RGB(235, 235, 235));
+
+    gfx_text_2d(24, 122, "=== ON FOOT (3D ISLANDS) ===", 1, COL_RGB(120, 235, 155));
+    gfx_text_2d(24, 134, "ANALOG / D-PAD : WALK & TURN", 1, COL_RGB(235, 235, 235));
+    gfx_text_2d(24, 145, "CROSS [X]      : SWORD SLASH (KILL NPCS FOR LOOT!)", 1, COL_RGB(235, 235, 235));
+    gfx_text_2d(24, 156, "CIRCLE [O]     : FIRE FLINTLOCK / BLUNDERBUSS", 1, COL_RGB(235, 235, 235));
+    gfx_text_2d(24, 167, "SQUARE [[]]    : SHOVEL (BURY BOOTY / DIG / LOOT)", 1, COL_RGB(235, 235, 235));
+    gfx_text_2d(24, 178, "R TRIGGER      : BUILD / USE PIRATE BASE (SMALL ISL)", 1, COL_RGB(235, 235, 235));
+    gfx_text_2d(24, 189, "TRIANGLE [^]   : BOARD YOUR BOAT & AUTO-SAVE", 1, COL_RGB(235, 235, 235));
+
+    gfx_text_2d(104, 236, "PRESS [X] OR [O] TO CONTINUE", 1, COL_RGB(255, 230, 120));
+}
+
+static void render_world_map(void) {
+    gfx_begin_frame(COL_RGB(12, 24, 38));
+    gfx_begin_2d();
 
     int mx = 110, my = 12, mw = 248, mh = 248;
-    SDL_Rect r0 = {mx, my, mw/2, mh/2};           SDL_SetRenderDrawColor(ren, 31, 138, 150, 255); SDL_RenderFillRect(ren, &r0);
-    SDL_Rect r1 = {mx+mw/2, my, mw/2, mh/2};      SDL_SetRenderDrawColor(ren, 29, 93, 143, 255);  SDL_RenderFillRect(ren, &r1);
-    SDL_Rect r2 = {mx, my+mh/2, mw/2, mh/2};      SDL_SetRenderDrawColor(ren, 28, 109, 107, 255); SDL_RenderFillRect(ren, &r2);
-    SDL_Rect r3 = {mx+mw/2, my+mh/2, mw/2, mh/2}; SDL_SetRenderDrawColor(ren, 54, 59, 82, 255);   SDL_RenderFillRect(ren, &r3);
+    gfx_rect_2d(mx, my, mw/2, mh/2, COL_RGB(31, 138, 150));
+    gfx_rect_2d(mx+mw/2, my, mw/2, mh/2, COL_RGB(29, 93, 143));
+    gfx_rect_2d(mx, my+mh/2, mw/2, mh/2, COL_RGB(28, 109, 107));
+    gfx_rect_2d(mx+mw/2, my+mh/2, mw/2, mh/2, COL_RGB(54, 59, 82));
 
-    SDL_SetRenderDrawColor(ren, 255, 255, 255, 60);
     for (int i = 0; i <= 8; i++) {
-        SDL_RenderDrawLine(ren, mx + i * (mw / 8), my, mx + i * (mw / 8), my + mh);
-        SDL_RenderDrawLine(ren, mx, my + i * (mh / 8), mx + mw, my + i * (mh / 8));
+        gfx_line_2d(mx + i*(mw/8), my, mx + i*(mw/8), my + mh, COL_RGBA(255, 255, 255, 70));
+        gfx_line_2d(mx, my + i*(mh/8), mx + mw, my + i*(mh/8), COL_RGBA(255, 255, 255, 70));
     }
 
     for (int i = 0; i < MAX_ISLANDS; i++) {
         int ix = mx + (int)(g_islands[i].x / WORLD_SIZE * mw);
         int iy = my + (int)(g_islands[i].y / WORLD_SIZE * mh);
         int sz = g_islands[i].is_major ? 7 : 4;
-        SDL_Rect ir = {ix - sz/2, iy - sz/2, sz, sz};
-        if (g_islands[i].base_settled) SDL_SetRenderDrawColor(ren, 16, 185, 129, 255);
-        else if (g_islands[i].is_major) SDL_SetRenderDrawColor(ren, 240, 200, 90, 255);
-        else SDL_SetRenderDrawColor(ren, 135, 190, 105, 255);
-        SDL_RenderFillRect(ren, &ir);
+        uint32_t c = g_islands[i].base_settled ? COL_RGB(16, 185, 129)
+                   : (g_islands[i].is_major ? COL_RGB(240, 200, 90) : COL_RGB(135, 190, 105));
+        gfx_rect_2d(ix - sz/2, iy - sz/2, sz, sz, c);
     }
 
-    SDL_SetRenderDrawColor(ren, 235, 55, 55, 255);
     for (int i = 0; i < MAX_BURIED_BOOTY; i++) {
         if (!g_buried[i].active) continue;
         Island *isl = &g_islands[g_buried[i].island_id];
         int bx = mx + (int)(isl->x / WORLD_SIZE * mw);
         int by = my + (int)(isl->y / WORLD_SIZE * mh);
-        SDL_Rect br = {bx - 2, by - 2, 4, 4};
-        SDL_RenderFillRect(ren, &br);
+        gfx_rect_2d(bx - 2, by - 2, 4, 4, COL_RGB(235, 55, 55));
     }
 
     int px = mx + (int)(g_player.ship_x / WORLD_SIZE * mw);
     int py = my + (int)(g_player.ship_y / WORLD_SIZE * mh);
-    SDL_Rect pr = {px - 3, py - 3, 6, 6};
-    SDL_SetRenderDrawColor(ren, 255, 255, 255, 255);
-    SDL_RenderFillRect(ren, &pr);
+    gfx_rect_2d(px - 3, py - 3, 6, 6, COL_RGB(255, 255, 255));
 
-    draw_text(ren, 8, 16, "SHATTERED", 1, 246, 210, 120);
-    draw_text(ren, 8, 28, "REACHES", 1, 246, 210, 120);
-    draw_text(ren, 8, 52, "GOLD: MAJOR", 1, 240, 200, 90);
-    draw_text(ren, 8, 66, "GRN:  BASE", 1, 16, 185, 129);
-    draw_text(ren, 8, 80, "RED:  BOOTY", 1, 235, 55, 55);
-    draw_text(ren, 8, 94, "WHT:  YOU", 1, 255, 255, 255);
-    draw_text(ren, 8, 244, "[SEL/O] BACK", 1, 210, 220, 230);
+    gfx_text_2d(8, 16, "SHATTERED", 1, COL_RGB(246, 210, 120));
+    gfx_text_2d(8, 28, "REACHES", 1, COL_RGB(246, 210, 120));
+    gfx_text_2d(8, 52, "GOLD: MAJOR", 1, COL_RGB(240, 200, 90));
+    gfx_text_2d(8, 66, "GRN:  BASE", 1, COL_RGB(16, 185, 129));
+    gfx_text_2d(8, 80, "RED:  BOOTY", 1, COL_RGB(235, 55, 55));
+    gfx_text_2d(8, 94, "WHT:  YOU", 1, COL_RGB(255, 255, 255));
+    gfx_text_2d(8, 244, "[SEL/O] BACK", 1, COL_RGB(210, 220, 230));
 }
 
-static void render_port_menu(SDL_Renderer *ren) {
+static void render_port_menu(void) {
     Island *isl = &g_islands[g_player.docked_island];
-    SDL_SetRenderDrawColor(ren, 26, 20, 14, 255);
-    SDL_RenderClear(ren);
+    gfx_begin_frame(COL_RGB(26, 20, 14));
+    gfx_begin_2d();
 
     static const char *tabs[6] = { "HARBOR", "SHIPYARD", "ARMORY", "CLOTHIER", "UPGRADES", "CORSAIR" };
     char title[64];
     snprintf(title, sizeof(title), "%s - %s  (GOLD: %d)", isl->name, tabs[g_port_tab], g_player.gold);
-    draw_text(ren, 16, 16, title, 1, 250, 220, 120);
-    draw_text(ren, 16, 32, "[L/R] SWITCH SHOP   [X] BUY/ACT   [O] SAIL", 1, 185, 175, 155);
+    gfx_text_2d(16, 16, title, 1, COL_RGB(250, 220, 120));
+    gfx_text_2d(16, 32, "[L/R] SWITCH SHOP   [X] BUY/ACT   [O] SAIL", 1, COL_RGB(185, 175, 155));
 
     const char *items[3] = { "", "", "" };
     if (g_port_tab == 0) {
@@ -1034,28 +973,26 @@ static void render_port_menu(SDL_Renderer *ren) {
 
     for (int i = 0; i < 3; i++) {
         bool sel = (i == g_menu_idx);
-        SDL_Rect row = {20, 68 + i * 44, SCREEN_W - 40, 34};
-        SDL_SetRenderDrawColor(ren, sel ? 110 : 48, sel ? 78 : 38, sel ? 32 : 28, 255);
-        SDL_RenderFillRect(ren, &row);
-        draw_text(ren, 32, 80 + i * 44, items[i], 1, sel ? 255 : 220, sel ? 240 : 210, sel ? 150 : 190);
+        gfx_rect_2d(20, 68 + i * 44, SCREEN_W - 40, 34, sel ? COL_RGB(110, 78, 32) : COL_RGB(48, 38, 28));
+        gfx_text_2d(32, 80 + i * 44, items[i], 1, sel ? COL_RGB(255, 240, 150) : COL_RGB(220, 210, 190));
     }
 
     char stats[96];
     snprintf(stats, sizeof(stats), "UNSOLD BOOTY:%d  BOUNTY:%d  HULL:%d SAIL:%d CANN:%d",
              g_player.unsold_booty, g_player.bounty, g_player.upg_hull, g_player.upg_sails, g_player.upg_cannons);
-    draw_text(ren, 16, 226, stats, 1, 210, 200, 175);
+    gfx_text_2d(16, 226, stats, 1, COL_RGB(210, 200, 175));
 }
 
-static void render_quest_and_skills(SDL_Renderer *ren) {
-    SDL_SetRenderDrawColor(ren, 16, 24, 34, 255);
-    SDL_RenderClear(ren);
-    draw_text(ren, 14, 12, "LOGBOOK, STORY & SKILL TREES", 1, 250, 220, 120);
-    draw_text(ren, 14, 28, world_story_objective(g_player.story_chapter), 1, 130, 230, 180);
+static void render_quest_and_skills(void) {
+    gfx_begin_frame(COL_RGB(16, 24, 34));
+    gfx_begin_2d();
+    gfx_text_2d(14, 12, "LOGBOOK, STORY & SKILL TREES", 1, COL_RGB(250, 220, 120));
+    gfx_text_2d(14, 28, world_story_objective(g_player.story_chapter), 1, COL_RGB(130, 230, 180));
 
     char sk[96];
     snprintf(sk, sizeof(sk), "LV:%d  XP:%d/%d  SKILL PTS:%d   [X] UPGRADE SKILL",
              g_player.level, g_player.xp, g_player.level * 100, g_player.skill_points);
-    draw_text(ren, 14, 48, sk, 1, 255, 240, 160);
+    gfx_text_2d(14, 48, sk, 1, COL_RGB(255, 240, 160));
 
     const char *snames[3] = { "SEAFARING (SPEED/RELOAD)", "SWASHBUCKLER (DMG/HP)", "INFAMY & TRADE (+BOOTY)" };
     int svals[3] = { g_player.skill_seafaring, g_player.skill_swashbuckler, g_player.skill_infamy };
@@ -1063,75 +1000,76 @@ static void render_quest_and_skills(SDL_Renderer *ren) {
         bool sel = (i == g_menu_idx);
         char line[64];
         snprintf(line, sizeof(line), "%s %s : LV %d/5", sel ? ">" : " ", snames[i], svals[i]);
-        draw_text(ren, 16, 66 + i * 16, line, 1, sel ? 255 : 200, sel ? 235 : 210, sel ? 120 : 220);
+        gfx_text_2d(16, 66 + i * 16, line, 1, sel ? COL_RGB(255, 235, 120) : COL_RGB(200, 210, 220));
     }
 
-    draw_text(ren, 14, 126, "ACTIVE SIDEQUESTS (SAVED AUTOMATICALLY):", 1, 246, 195, 100);
+    gfx_text_2d(14, 124, "ACTIVE SIDEQUESTS (SAVED AUTOMATICALLY):", 1, COL_RGB(246, 195, 100));
     for (int i = 0; i < 4; i++) {
         char ql[80];
         snprintf(ql, sizeof(ql), "- %s (%d/%d) REWARD:%dG",
                  g_quests[i].title, g_quests[i].progress, g_quests[i].target_count, g_quests[i].reward_gold);
-        draw_text(ren, 16, 142 + i * 16, ql, 1,
-                  g_quests[i].completed ? 100 : 220, g_quests[i].completed ? 235 : 225, 200);
+        gfx_text_2d(16, 140 + i * 15, ql, 1,
+                    g_quests[i].completed ? COL_RGB(100, 235, 150) : COL_RGB(220, 225, 230));
     }
 
-    draw_text(ren, 14, 224, "[[]] SAVE GAME NOW   [O/START] RESUME SAILING", 1, 180, 220, 255);
+    gfx_text_2d(14, 218, "[[]] SAVE GAME   [^] CONTROLS TUTORIAL", 1, COL_RGB(255, 230, 130));
+    gfx_text_2d(14, 234, "[O / START] RESUME SAILING", 1, COL_RGB(180, 220, 255));
 }
 
-int main(int argc, char *argv[]) {
-    (void)argc; (void)argv;
-    SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK);
-    SDL_Window *win = SDL_CreateWindow("The Shattered Reaches 3D",
-        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SCREEN_W, SCREEN_H, 0);
-    SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+int main(void) {
+    setup_callbacks();
+    sceCtrlSetSamplingCycle(0);
+    sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
-    SDL_Joystick *joy = (SDL_NumJoysticks() > 0) ? SDL_JoystickOpen(0) : NULL;
-    audio_init();
-    models_init();
+    gfx_init();
     world_init_islands();
 
-    bool running = true;
-    Uint32 last_ticks = SDL_GetTicks();
+    const float dt = 1.0f / 60.0f;
 
-    while (running) {
-        SDL_Event ev;
-        while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_QUIT) running = false;
-        }
-
-        Uint32 now = SDL_GetTicks();
-        float dt = (float)(now - last_ticks) / 1000.0f;
-        if (dt > 0.05f) dt = 0.05f;
-        last_ticks = now;
-
-        read_input(joy);
+    while (g_running) {
+        read_psp_input();
         if (g_toast_timer > 0.0f) g_toast_timer -= dt;
 
         if (g_state == STATE_TITLE) {
-            if (g_in.pressed[BTN_UP] || g_in.pressed[BTN_DOWN]) g_menu_idx = 1 - g_menu_idx;
-            if (g_in.pressed[BTN_CROSS]) {
+            if (g_btn_pressed & PSP_CTRL_UP)   g_menu_idx = (g_menu_idx + 2) % 3;
+            if (g_btn_pressed & PSP_CTRL_DOWN) g_menu_idx = (g_menu_idx + 1) % 3;
+            if (g_btn_pressed & PSP_CTRL_CROSS) {
                 if (g_menu_idx == 0 && world_has_save() && world_load_game()) {
                     g_state = STATE_SAILING;
                     show_toast("LOADED SAVED VOYAGE!");
+                } else if (g_menu_idx == 1) {
+                    world_new_game();
+                    g_menu_idx = 0;
+                    g_state = STATE_CHAR_CREATE;
+                } else if (g_menu_idx == 2) {
+                    g_prev_state = STATE_TITLE;
+                    g_state = STATE_TUTORIAL;
                 } else {
                     world_new_game();
                     g_menu_idx = 0;
                     g_state = STATE_CHAR_CREATE;
                 }
             }
-            SDL_SetRenderDrawColor(ren, 12, 24, 38, 255);
-            SDL_RenderClear(ren);
-            draw_text(ren, 44, 54, "THE SHATTERED REACHES 3D", 2, 246, 210, 115);
-            draw_text(ren, 108, 86, "THIRD-PERSON PSP PIRATE SIM", 1, 180, 210, 230);
-            draw_text(ren, 150, 138, g_menu_idx == 0 ? "> CONTINUE VOYAGE" : "  CONTINUE VOYAGE", 1,
-                      world_has_save() ? 255 : 110, 240, 160);
-            draw_text(ren, 150, 160, g_menu_idx == 1 ? "> NEW PIRATE CAPTAIN" : "  NEW PIRATE CAPTAIN", 1, 255, 240, 160);
-            draw_text(ren, 96, 224, "PRESS [X] TO SELECT  -  28 ISLANDS", 1, 165, 190, 210);
+
+            gfx_begin_frame(COL_RGB(14, 28, 46));
+            gfx_begin_2d();
+            gfx_text_2d(46, 48, "THE SHATTERED REACHES 3D", 2, COL_RGB(246, 210, 115));
+            gfx_text_2d(106, 78, "NATIVE PSP HARDWARE 3D PIRATE SIM", 1, COL_RGB(170, 215, 240));
+            gfx_text_2d(148, 124, g_menu_idx == 0 ? "> CONTINUE VOYAGE" : "  CONTINUE VOYAGE", 1,
+                        world_has_save() ? COL_RGB(255, 240, 160) : COL_RGB(120, 130, 140));
+            gfx_text_2d(148, 146, g_menu_idx == 1 ? "> NEW PIRATE CAPTAIN" : "  NEW PIRATE CAPTAIN", 1, COL_RGB(255, 240, 160));
+            gfx_text_2d(148, 168, g_menu_idx == 2 ? "> CONTROLS TUTORIAL" : "  CONTROLS TUTORIAL", 1, COL_RGB(140, 235, 190));
+            gfx_text_2d(92, 224, "PRESS [X] TO SELECT  -  28 3D ISLANDS", 1, COL_RGB(165, 195, 215));
+        } else if (g_state == STATE_TUTORIAL) {
+            if ((g_btn_pressed & PSP_CTRL_CROSS) || (g_btn_pressed & PSP_CTRL_CIRCLE) || (g_btn_pressed & PSP_CTRL_START)) {
+                g_state = g_prev_state;
+            }
+            render_tutorial();
         } else if (g_state == STATE_CHAR_CREATE) {
-            if (g_in.pressed[BTN_UP])   g_menu_idx = (g_menu_idx + 4) % 5;
-            if (g_in.pressed[BTN_DOWN]) g_menu_idx = (g_menu_idx + 1) % 5;
-            if (g_in.pressed[BTN_LEFT] || g_in.pressed[BTN_RIGHT]) {
-                int d = g_in.pressed[BTN_RIGHT] ? 1 : -1;
+            if (g_btn_pressed & PSP_CTRL_UP)   g_menu_idx = (g_menu_idx + 4) % 5;
+            if (g_btn_pressed & PSP_CTRL_DOWN) g_menu_idx = (g_menu_idx + 1) % 5;
+            if ((g_btn_pressed & PSP_CTRL_LEFT) || (g_btn_pressed & PSP_CTRL_RIGHT)) {
+                int d = (g_btn_pressed & PSP_CTRL_RIGHT) ? 1 : -1;
                 if (g_menu_idx == 0) {
                     static int ni = 0; ni = (ni + 4 + d) % 4;
                     strncpy(g_player.name, NAME_PRESETS[ni], sizeof(g_player.name) - 1);
@@ -1139,84 +1077,77 @@ int main(int argc, char *argv[]) {
                 else if (g_menu_idx == 2)   g_player.coat_idx  = (g_player.coat_idx + 4 + d) % 4;
                 else if (g_menu_idx == 3)   g_player.hat_idx   = (g_player.hat_idx + 4 + d) % 4;
                 else if (g_menu_idx == 4)   g_player.trait_idx = (g_player.trait_idx + 3 + d) % 3;
-                audio_play(SFX_COIN);
             }
-            if (g_in.pressed[BTN_CROSS] || g_in.pressed[BTN_START]) {
+            if ((g_btn_pressed & PSP_CTRL_CROSS) || (g_btn_pressed & PSP_CTRL_START)) {
                 world_save_game();
-                g_state = STATE_SAILING;
+                g_prev_state = STATE_SAILING;
+                g_state = STATE_TUTORIAL; /* Show Controls Tutorial before first voyage! */
                 show_toast("SET SAIL! FIND SHARD 1 AT EMERALD ATOLL!");
             }
 
-            SDL_SetRenderDrawColor(ren, 22, 18, 14, 255);
-            SDL_RenderClear(ren);
-            draw_text(ren, 120, 20, "CREATE YOUR PIRATE CAPTAIN", 1, 250, 220, 120);
+            gfx_begin_frame(COL_RGB(22, 18, 14));
+            gfx_begin_2d();
+            gfx_text_2d(120, 20, "CREATE YOUR PIRATE CAPTAIN", 1, COL_RGB(250, 220, 120));
             char buf[64];
             snprintf(buf, sizeof(buf), "%s NAME:  %s", g_menu_idx==0?">":" ", g_player.name);
-            draw_text(ren, 40, 66, buf, 1, 240, 230, 210);
+            gfx_text_2d(40, 66, buf, 1, COL_RGB(240, 230, 210));
             snprintf(buf, sizeof(buf), "%s SKIN:  STYLE %d", g_menu_idx==1?">":" ", g_player.skin_idx+1);
-            draw_text(ren, 40, 90, buf, 1, 240, 230, 210);
+            gfx_text_2d(40, 90, buf, 1, COL_RGB(240, 230, 210));
             snprintf(buf, sizeof(buf), "%s COAT:  COLOR %d", g_menu_idx==2?">":" ", g_player.coat_idx+1);
-            draw_text(ren, 40, 114, buf, 1, 240, 230, 210);
+            gfx_text_2d(40, 114, buf, 1, COL_RGB(240, 230, 210));
             snprintf(buf, sizeof(buf), "%s HAT:   STYLE %d", g_menu_idx==3?">":" ", g_player.hat_idx+1);
-            draw_text(ren, 40, 138, buf, 1, 240, 230, 210);
+            gfx_text_2d(40, 138, buf, 1, COL_RGB(240, 230, 210));
             snprintf(buf, sizeof(buf), "%s TRAIT: %s", g_menu_idx==4?">":" ", TRAIT_NAMES[g_player.trait_idx]);
-            draw_text(ren, 40, 162, buf, 1, 240, 230, 210);
+            gfx_text_2d(40, 162, buf, 1, COL_RGB(240, 230, 210));
 
-            SDL_Rect pc = {340, 108, 36, 44};
-            SDL_SetRenderDrawColor(ren, COAT_COLS[g_player.coat_idx].r, COAT_COLS[g_player.coat_idx].g, COAT_COLS[g_player.coat_idx].b, 255);
-            SDL_RenderFillRect(ren, &pc);
-            SDL_Rect ph = {346, 82, 24, 26};
-            SDL_SetRenderDrawColor(ren, SKIN_COLS[g_player.skin_idx].r, SKIN_COLS[g_player.skin_idx].g, SKIN_COLS[g_player.skin_idx].b, 255);
-            SDL_RenderFillRect(ren, &ph);
-            SDL_Rect pt = {336, 68, 44, 16};
-            SDL_SetRenderDrawColor(ren, HAT_COLS[g_player.hat_idx].r, HAT_COLS[g_player.hat_idx].g, HAT_COLS[g_player.hat_idx].b, 255);
-            SDL_RenderFillRect(ren, &pt);
+            gfx_rect_2d(340, 108, 36, 44, COAT_COLS[g_player.coat_idx]);
+            gfx_rect_2d(346, 82,  24, 26, SKIN_COLS[g_player.skin_idx]);
+            gfx_rect_2d(336, 68,  44, 16, HAT_COLS[g_player.hat_idx]);
 
-            draw_text(ren, 40, 224, "[LEFT/RIGHT] CHANGE   [X] SET SAIL!", 1, 140, 230, 180);
+            gfx_text_2d(40, 224, "[LEFT/RIGHT] CHANGE   [X] SET SAIL!", 1, COL_RGB(140, 230, 180));
         } else if (g_state == STATE_SAILING) {
             update_sailing(dt);
-            render_sailing_3d(ren);
+            render_sailing_3d();
         } else if (g_state == STATE_ON_FOOT) {
             update_on_foot(dt);
-            render_on_foot_3d(ren);
+            render_on_foot_3d();
         } else if (g_state == STATE_PORT_MENU) {
             update_port_menu();
-            render_port_menu(ren);
+            render_port_menu();
         } else if (g_state == STATE_WORLD_MAP) {
-            if (g_in.pressed[BTN_SELECT] || g_in.pressed[BTN_CIRCLE]) g_state = STATE_SAILING;
-            render_world_map(ren);
+            if ((g_btn_pressed & PSP_CTRL_SELECT) || (g_btn_pressed & PSP_CTRL_CIRCLE)) g_state = STATE_SAILING;
+            render_world_map();
         } else if (g_state == STATE_QUEST_LOG) {
-            if (g_in.pressed[BTN_UP])   g_menu_idx = (g_menu_idx + 2) % 3;
-            if (g_in.pressed[BTN_DOWN]) g_menu_idx = (g_menu_idx + 1) % 3;
-            if (g_in.pressed[BTN_CROSS] && g_player.skill_points > 0) {
-                if (g_menu_idx == 0 && g_player.skill_seafaring < 5) { g_player.skill_seafaring++; g_player.skill_points--; audio_play(SFX_LEVELUP); }
-                else if (g_menu_idx == 1 && g_player.skill_swashbuckler < 5) { g_player.skill_swashbuckler++; g_player.skill_points--; g_player.max_hp += 15; audio_play(SFX_LEVELUP); }
-                else if (g_menu_idx == 2 && g_player.skill_infamy < 5) { g_player.skill_infamy++; g_player.skill_points--; audio_play(SFX_LEVELUP); }
+            if (g_btn_pressed & PSP_CTRL_UP)   g_menu_idx = (g_menu_idx + 2) % 3;
+            if (g_btn_pressed & PSP_CTRL_DOWN) g_menu_idx = (g_menu_idx + 1) % 3;
+            if ((g_btn_pressed & PSP_CTRL_CROSS) && g_player.skill_points > 0) {
+                if (g_menu_idx == 0 && g_player.skill_seafaring < 5) { g_player.skill_seafaring++; g_player.skill_points--; }
+                else if (g_menu_idx == 1 && g_player.skill_swashbuckler < 5) { g_player.skill_swashbuckler++; g_player.skill_points--; g_player.max_hp += 15; }
+                else if (g_menu_idx == 2 && g_player.skill_infamy < 5) { g_player.skill_infamy++; g_player.skill_points--; }
                 world_save_game();
             }
-            if (g_in.pressed[BTN_SQUARE]) {
+            if (g_btn_pressed & PSP_CTRL_SQUARE) {
                 world_save_game();
                 show_toast("GAME SAVED TO MEMORY STICK!");
             }
-            if (g_in.pressed[BTN_CIRCLE] || g_in.pressed[BTN_START]) g_state = STATE_SAILING;
-            render_quest_and_skills(ren);
+            if (g_btn_pressed & PSP_CTRL_TRIANGLE) {
+                g_prev_state = STATE_QUEST_LOG;
+                g_state = STATE_TUTORIAL;
+            }
+            if ((g_btn_pressed & PSP_CTRL_CIRCLE) || (g_btn_pressed & PSP_CTRL_START)) g_state = STATE_SAILING;
+            render_quest_and_skills();
         }
 
         if (g_toast_timer > 0.0f) {
-            SDL_Rect tb = {30, 32, SCREEN_W - 60, 18};
-            SDL_SetRenderDrawColor(ren, 146, 64, 14, 240);
-            SDL_RenderFillRect(ren, &tb);
-            draw_text(ren, 38, 37, g_toast, 1, 255, 245, 200);
+            gfx_rect_2d(30, 32, SCREEN_W - 60, 18, COL_RGBA(146, 64, 14, 235));
+            gfx_text_2d(38, 37, g_toast, 1, COL_RGB(255, 245, 200));
         }
 
-        SDL_RenderPresent(ren);
+        gfx_end_frame();
     }
 
     world_save_game();
-    audio_shutdown();
-    if (joy) SDL_JoystickClose(joy);
-    SDL_DestroyRenderer(ren);
-    SDL_DestroyWindow(win);
-    SDL_Quit();
+    gfx_shutdown();
+    sceKernelExitGame();
     return 0;
 }
