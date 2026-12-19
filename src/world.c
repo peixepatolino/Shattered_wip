@@ -33,7 +33,6 @@ static void set_island(int idx, const char *name, bool is_major, RegionId reg,
 }
 
 void world_init_islands(void) {
-    /* 8 HUGE MAJOR ISLANDS matching the exact coordinates in The Shattered Reaches ROUTES */
     set_island(0, "Port Crescent",     true, REGION_NW, GEO_CRESCENT_BAY,    360,  360, 74, 1, false, "Haven Docks");
     set_island(1, "Emerald Atoll",     true, REGION_NW, GEO_RING_ATOLL,      730,  690, 70, 2, false, "Coral Hamlet");
     set_island(2, "Sovereign Crown",   true, REGION_NE, GEO_TWIN_PENINSULAS, 1360, 340, 76, 3, true,  "Fort Crown");
@@ -43,29 +42,24 @@ void world_init_islands(void) {
     set_island(6, "Cinder Peninsula",  true, REGION_SE, GEO_PENINSULA,       1310, 1240, 72, 4, false, "Ashford Outpost");
     set_island(7, "Caldera of Dread",  true, REGION_SE, GEO_CALDERA_RING,    1670, 1660, 82, 5, false, "Obsidian Keep");
 
-    /* 20 BUILDABLE BASE ISLANDS (5 per region) */
-    /* NW - Emerald Shallows */
     set_island(8,  "Palm Cay",         false, REGION_NW, GEO_RING_ATOLL,      170,  190, 28, 1, false, "");
     set_island(9,  "Turtle Sandbar",   false, REGION_NW, GEO_HOOK_SPIT,       640,  210, 26, 1, false, "");
     set_island(10, "Breeze Rock",      false, REGION_NW, GEO_PENINSULA,       180,  660, 28, 1, false, "");
     set_island(11, "Lagoon Spire",     false, REGION_NW, GEO_CRESCENT_BAY,    510,  860, 26, 2, false, "");
     set_island(12, "Seagull Islet",    false, REGION_NW, GEO_ARCHIPELAGO,     890,  310, 25, 2, false, "");
 
-    /* NE - Sovereign Strait */
     set_island(13, "Watchtower Cay",   false, REGION_NE, GEO_PENINSULA,       1120, 520, 28, 2, false, "");
     set_island(14, "King's Reef",      false, REGION_NE, GEO_RING_ATOLL,      1140, 180, 26, 3, false, "");
     set_island(15, "Beacon Spit",      false, REGION_NE, GEO_HOOK_SPIT,       1760, 240, 28, 3, false, "");
     set_island(16, "Anchor Shoal",     false, REGION_NE, GEO_SPLIT_STRAIT,    1440, 880, 26, 3, false, "");
     set_island(17, "Corsair's Rest",   false, REGION_NE, GEO_CRESCENT_BAY,    1850, 510, 28, 4, false, "");
 
-    /* SW - Shattered Shoals */
     set_island(18, "Driftwood Cay",    false, REGION_SW, GEO_HOOK_SPIT,       160,  1120, 28, 2, false, "");
     set_island(19, "Barnacle Arch",    false, REGION_SW, GEO_ARCHIPELAGO,     620,  1180, 26, 3, false, "");
     set_island(20, "Cutlass Cove",     false, REGION_SW, GEO_CRESCENT_BAY,    180,  1720, 28, 3, false, "");
     set_island(21, "Mist Atoll",       false, REGION_SW, GEO_RING_ATOLL,      490,  1840, 26, 4, false, "");
     set_island(22, "Riptide Twin",     false, REGION_SW, GEO_TWIN_PENINSULAS, 910,  1420, 28, 4, false, "");
 
-    /* SE - Ashen Maw */
     set_island(23, "Brimstone Rock",   false, REGION_SE, GEO_VOLCANIC_PEAK,   1140, 1020, 28, 4, false, "");
     set_island(24, "Scorch Islet",     false, REGION_SE, GEO_CALDERA_RING,    1540, 1100, 28, 4, false, "");
     set_island(25, "Basalt Fang",      false, REGION_SE, GEO_VOLCANIC_PEAK,   1180, 1680, 28, 5, false, "");
@@ -103,10 +97,11 @@ void world_new_game(void) {
 
     strncpy(g_player.name, "CAPT. VANE", sizeof(g_player.name) - 1);
     g_player.ship_x = 360.0f;
-    g_player.ship_y = 465.0f; /* Just south of Port Crescent */
+    g_player.ship_y = 465.0f;
     g_player.ship_angle = -1.57f;
     g_player.docked_island = -1;
     g_player.home_base_island = -1;
+    g_player.last_attacked_island = -1;
 
     g_player.max_hp = 100;
     g_player.hp = 100;
@@ -120,13 +115,12 @@ void world_new_game(void) {
     g_player.upg_cannons = 1;
     g_player.upg_weapons = 1;
 
-    /* Seed 4 starter buried treasure spots across the world for Booty Hunting */
     int treasure_islands[4] = { 1, 9, 18, 23 };
     for (int i = 0; i < 4; i++) {
         g_buried[i].active = true;
         g_buried[i].island_id = treasure_islands[i];
-        g_buried[i].x = 240.0f + (float)(i * 25 - 40);
-        g_buried[i].y = 136.0f + (float)((i % 2) ? 30 : -30);
+        g_buried[i].x = (float)(i * 20 - 30);
+        g_buried[i].y = (float)((i % 2) ? 25 : -25);
         g_buried[i].value = 150 + i * 90;
     }
 
@@ -142,6 +136,7 @@ bool world_save_game(void) {
     for (int i = 0; i < MAX_ISLANDS; i++) {
         data.base_settled[i] = g_islands[i].base_settled;
         data.base_stash[i] = g_islands[i].base_stash_booty;
+        data.island_cooldown[i] = g_islands[i].on_cooldown;
     }
     memcpy(data.buried, g_buried, sizeof(g_buried));
     memcpy(data.quests, g_quests, sizeof(g_quests));
@@ -167,6 +162,7 @@ bool world_load_game(void) {
     for (int i = 0; i < MAX_ISLANDS; i++) {
         g_islands[i].base_settled = data.base_settled[i];
         g_islands[i].base_stash_booty = data.base_stash[i];
+        g_islands[i].on_cooldown = data.island_cooldown[i];
     }
     memcpy(g_buried, data.buried, sizeof(g_buried));
     memcpy(g_quests, data.quests, sizeof(g_quests));
@@ -208,9 +204,10 @@ const char *world_story_objective(int chapter) {
 }
 
 void world_add_xp(int amount) {
+    if (g_player.level >= MAX_PLAYER_LEVEL) return;
     g_player.xp += amount;
     int needed = g_player.level * 100;
-    while (g_player.xp >= needed) {
+    while (g_player.xp >= needed && g_player.level < MAX_PLAYER_LEVEL) {
         g_player.xp -= needed;
         g_player.level++;
         g_player.skill_points++;
@@ -218,6 +215,29 @@ void world_add_xp(int amount) {
         g_player.hp = g_player.max_hp;
         needed = g_player.level * 100;
     }
+}
+
+/* Enemies scale with BOTH player level AND gear upgrades, capped at Level 20! */
+int world_calc_enemy_level(int base_danger) {
+    int gear_bonus = g_player.sword_tier * 2 + g_player.gun_tier * 2 + g_player.outfit_tier
+                   + g_player.ship_class * 2 + (g_player.upg_weapons - 1)
+                   + (g_player.upg_cannons - 1) / 2;
+    int lv = g_player.level + gear_bonus / 2 + (base_danger - 1);
+    if (lv < 1) lv = 1;
+    if (lv > MAX_ENEMY_LEVEL) lv = MAX_ENEMY_LEVEL;
+    return lv;
+}
+
+/* Anti-Exploit Cooldown: Attacking a DIFFERENT island resets previously cleared islands */
+void world_mark_island_attacked(int isl_id) {
+    if (isl_id < 0 || isl_id >= MAX_ISLANDS) return;
+    if (g_player.last_attacked_island != isl_id) {
+        for (int i = 0; i < MAX_ISLANDS; i++) {
+            g_islands[i].on_cooldown = false;
+        }
+        g_player.last_attacked_island = isl_id;
+    }
+    g_islands[isl_id].on_cooldown = true;
 }
 
 void world_grid_coord(float x, float y, char *out_buf) {

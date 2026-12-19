@@ -17,6 +17,8 @@ RegionId world_get_region(float x, float y);
 const char *world_region_name(RegionId r);
 const char *world_story_objective(int chapter);
 void world_add_xp(int amount);
+int world_calc_enemy_level(int base_danger);
+void world_mark_island_attacked(int isl_id);
 void world_refresh_quests(void);
 void world_grid_coord(float x, float y, char *out_buf);
 

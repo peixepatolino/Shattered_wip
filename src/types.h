@@ -19,6 +19,9 @@
 #define MAX_SIDEQUESTS 6
 #define MAX_LAND_FOES 8
 
+#define MAX_PLAYER_LEVEL 50
+#define MAX_ENEMY_LEVEL 20
+
 /* ABGR8888 color macro for PSP GU */
 #define COL_RGBA(r, g, b, a) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(r))
 #define COL_RGB(r, g, b)     COL_RGBA(r, g, b, 255)
@@ -73,6 +76,7 @@ typedef struct {
     char village_name[32];
     bool base_settled;
     int base_stash_booty;
+    bool on_cooldown; /* Anti-exploit: stays cleared until player attacks another island */
     uint32_t seed;
 } Island;
 
@@ -136,6 +140,7 @@ typedef struct {
     int story_chapter;
     int compass_shards;
     int home_base_island;
+    int last_attacked_island; /* For island cooldown reset */
 } PlayerData;
 
 typedef struct {
@@ -144,6 +149,7 @@ typedef struct {
     float x, y;
     float angle;
     float speed;
+    int level;
     int hp, max_hp;
     float fire_cooldown;
     int bounty_value;
@@ -164,9 +170,14 @@ typedef struct {
 typedef struct {
     bool active;
     float x, y;
+    float angle;
+    float walk_phase;
+    int level;
     int hp, max_hp;
     float attack_cd;
+    float swing_anim;
     bool is_guard;
+    bool is_ranged; /* true = Buccaneer (ranged), false = Swordsman (melee) */
 } LandFoe;
 
 typedef struct {
@@ -175,11 +186,12 @@ typedef struct {
     PlayerData player;
     bool base_settled[MAX_ISLANDS];
     int base_stash[MAX_ISLANDS];
+    bool island_cooldown[MAX_ISLANDS];
     BuriedBooty buried[MAX_BURIED_BOOTY];
     SideQuest quests[MAX_SIDEQUESTS];
 } SaveFileData;
 
-#define SAVE_MAGIC 0x53523344 /* 'SR3D' */
-#define SAVE_VERSION 2
+#define SAVE_MAGIC 0x53523333 /* 'SR33' */
+#define SAVE_VERSION 3
 
 #endif
