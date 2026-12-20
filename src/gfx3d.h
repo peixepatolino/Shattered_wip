@@ -25,7 +25,6 @@ void gfx_shutdown(void);
 void gfx_begin_frame(uint32_t sky_color);
 void gfx_end_frame(void);
 
-/* 3D Camera & Cel-Shaded Textured Geometry */
 void gfx_set_camera(float ex, float ey, float ez, float cx, float cy, float cz);
 bool gfx_project_to_2d(float wx, float wy, float wz, float *sx, float *sy);
 
@@ -38,13 +37,12 @@ void gfx_draw_island(const Island *isl, float cam_x, float cam_z);
 void gfx_draw_humanoid(float wx, float wy, float wz, float yaw, float walk_phase,
                        uint32_t skin, uint32_t coat, uint32_t hat,
                        int sword_tier, int gun_tier, int outfit_tier,
-                       float swing_anim, bool is_ranged, bool is_merchant, int held_tool);
+                       float swing_anim, bool is_ranged, NpcRole role, int held_tool);
 void gfx_draw_house(float wx, float wy, float wz, float yaw, uint32_t wall_tint, uint32_t roof_tint);
 void gfx_draw_palm(float wx, float wy, float wz);
-void gfx_draw_grass_tuft(float wx, float wy, float wz, float sway);
+void gfx_draw_grass_field(uint32_t seed, float time_sec);
 void gfx_draw_textured_ground(float cx, float cz, float half_size, float y, int tex_id, uint32_t tint, float uv_rep);
 
-/* 2000s PSP/PS2-Era Glossy Hardware 2D UI */
 void gfx_begin_2d(void);
 void gfx_rect_2d(int x, int y, int w, int h, uint32_t col);
 void gfx_grad_rect_2d(int x, int y, int w, int h, uint32_t col_top, uint32_t col_bot);

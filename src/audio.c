@@ -15,27 +15,58 @@ static volatile float g_sfx_time = 0.0f;
 static int g_audio_ch = -1;
 static int g_audio_thid = -1;
 
-/* 4 Distinct Regional Pirate OST Melodies (Hz, 0 = rest) */
-static const float OST_MELODY[4][16] = {
-    /* NW: Emerald Shallows — Bright Tropical Adventure Jig */
-    { 329.6f, 392.0f, 440.0f, 523.3f, 493.9f, 440.0f, 392.0f, 329.6f,
-      293.7f, 329.6f, 392.0f, 440.0f, 392.0f, 329.6f, 293.7f, 0.0f },
-    /* NE: Sovereign Strait — Regal Naval March */
-    { 261.6f, 329.6f, 392.0f, 392.0f, 440.0f, 392.0f, 329.6f, 293.7f,
-      329.6f, 392.0f, 523.3f, 493.9f, 440.0f, 392.0f, 329.6f, 261.6f },
-    /* SW: Shattered Shoals — Mysterious Minor Pirate Shanty */
+/* 4-Bar (64-step) varied melodies per biome so loops feel rich and musical */
+static const float OST_MELODY[4][64] = {
+    /* NW: Emerald Shallows — Tropical Adventure (A-B-A-C) */
+    { 329.6f, 392.0f, 440.0f, 523.3f, 493.9f, 440.0f, 392.0f, 0.0f,
+      293.7f, 329.6f, 392.0f, 440.0f, 392.0f, 329.6f, 293.7f, 0.0f,
+      392.0f, 440.0f, 493.9f, 587.3f, 523.3f, 493.9f, 440.0f, 392.0f,
+      329.6f, 392.0f, 523.3f, 493.9f, 440.0f, 0.0f,   392.0f, 0.0f,
+      329.6f, 392.0f, 440.0f, 523.3f, 493.9f, 440.0f, 392.0f, 329.6f,
+      293.7f, 329.6f, 392.0f, 440.0f, 392.0f, 329.6f, 261.6f, 0.0f,
+      523.3f, 493.9f, 440.0f, 392.0f, 440.0f, 493.9f, 523.3f, 587.3f,
+      523.3f, 392.0f, 329.6f, 293.7f, 261.6f, 0.0f,   0.0f,   0.0f },
+
+    /* NE: Sovereign Strait — Regal Naval Brass March (A-B-A-C) */
+    { 261.6f, 0.0f,   329.6f, 392.0f, 392.0f, 440.0f, 392.0f, 329.6f,
+      293.7f, 329.6f, 392.0f, 523.3f, 493.9f, 440.0f, 392.0f, 0.0f,
+      440.0f, 493.9f, 523.3f, 523.3f, 587.3f, 523.3f, 493.9f, 440.0f,
+      392.0f, 329.6f, 293.7f, 329.6f, 392.0f, 0.0f,   0.0f,   0.0f,
+      261.6f, 329.6f, 392.0f, 523.3f, 493.9f, 440.0f, 392.0f, 329.6f,
+      349.2f, 392.0f, 440.0f, 392.0f, 329.6f, 293.7f, 261.6f, 0.0f,
+      392.0f, 440.0f, 493.9f, 523.3f, 587.3f, 523.3f, 493.9f, 392.0f,
+      523.3f, 0.0f,   392.0f, 0.0f,   523.3f, 0.0f,   0.0f,   0.0f },
+
+    /* SW: Shattered Shoals — Mysterious Minor Pirate Shanty (A-B-A-C) */
     { 220.0f, 261.6f, 293.7f, 329.6f, 293.7f, 261.6f, 246.9f, 220.0f,
-      196.0f, 220.0f, 261.6f, 293.7f, 261.6f, 220.0f, 196.0f, 164.8f },
-    /* SE: The Ashen Maw — Intense Volcanic Boss Theme */
+      196.0f, 220.0f, 261.6f, 293.7f, 261.6f, 220.0f, 196.0f, 0.0f,
+      329.6f, 349.2f, 392.0f, 349.2f, 329.6f, 293.7f, 261.6f, 293.7f,
+      329.6f, 293.7f, 261.6f, 246.9f, 220.0f, 0.0f,   164.8f, 0.0f,
+      220.0f, 261.6f, 329.6f, 392.0f, 349.2f, 329.6f, 293.7f, 261.6f,
+      246.9f, 261.6f, 293.7f, 246.9f, 220.0f, 196.0f, 164.8f, 0.0f,
+      293.7f, 329.6f, 349.2f, 392.0f, 440.0f, 392.0f, 349.2f, 329.6f,
+      293.7f, 261.6f, 246.9f, 196.0f, 220.0f, 0.0f,   0.0f,   0.0f },
+
+    /* SE: The Ashen Maw — Dramatic Volcanic Frontier (A-B-A-C) */
     { 146.8f, 155.6f, 146.8f, 220.0f, 207.7f, 196.0f, 174.6f, 146.8f,
-      146.8f, 174.6f, 196.0f, 220.0f, 233.1f, 220.0f, 174.6f, 130.8f }
+      146.8f, 174.6f, 196.0f, 220.0f, 233.1f, 220.0f, 174.6f, 0.0f,
+      293.7f, 277.2f, 261.6f, 233.1f, 220.0f, 196.0f, 174.6f, 155.6f,
+      146.8f, 155.6f, 174.6f, 196.0f, 220.0f, 0.0f,   146.8f, 0.0f,
+      146.8f, 220.0f, 233.1f, 220.0f, 196.0f, 174.6f, 155.6f, 146.8f,
+      130.8f, 146.8f, 174.6f, 196.0f, 174.6f, 155.6f, 130.8f, 0.0f,
+      220.0f, 233.1f, 261.6f, 293.7f, 261.6f, 233.1f, 220.0f, 196.0f,
+      174.6f, 155.6f, 146.8f, 130.8f, 146.8f, 0.0f,   0.0f,   0.0f }
 };
 
-static const float OST_BASS[4][8] = {
-    { 130.8f, 196.0f, 146.8f, 196.0f, 130.8f, 164.8f, 146.8f, 196.0f },
-    { 130.8f, 130.8f, 164.8f, 196.0f, 174.6f, 196.0f, 130.8f, 196.0f },
-    { 110.0f, 110.0f, 130.8f, 146.8f, 110.0f,  98.0f, 110.0f,  82.4f },
-    {  73.4f,  73.4f,  87.3f,  73.4f,  77.8f,  73.4f,  65.4f,  73.4f }
+static const float OST_BASS[4][16] = {
+    { 130.8f, 196.0f, 146.8f, 196.0f, 130.8f, 164.8f, 146.8f, 196.0f,
+      174.6f, 196.0f, 164.8f, 130.8f, 146.8f, 196.0f, 130.8f, 130.8f },
+    { 130.8f, 130.8f, 164.8f, 196.0f, 174.6f, 196.0f, 130.8f, 196.0f,
+      146.8f, 196.0f, 164.8f, 196.0f, 174.6f, 146.8f, 196.0f, 130.8f },
+    { 110.0f, 110.0f, 130.8f, 146.8f, 110.0f,  98.0f, 110.0f,  82.4f,
+      130.8f, 146.8f, 164.8f, 146.8f, 130.8f, 110.0f,  98.0f, 110.0f },
+    {  73.4f,  73.4f,  87.3f,  73.4f,  77.8f,  73.4f,  65.4f,  73.4f,
+       87.3f,  98.0f, 110.0f,  98.0f,  87.3f,  77.8f,  65.4f,  73.4f }
 };
 
 static int audio_thread(SceSize args, void *argp) {
@@ -50,42 +81,42 @@ static int audio_thread(SceSize args, void *argp) {
     while (g_audio_running) {
         int reg = g_current_region;
         if (reg < 0 || reg > 3) reg = 0;
-        float tempo = (reg == 3) ? 0.21f : ((reg == 1) ? 0.28f : 0.25f);
+        float tempo = (reg == 3) ? 0.22f : ((reg == 1) ? 0.29f : 0.26f);
 
         for (int i = 0; i < AUDIO_SAMPLES; i++) {
             float dt = 1.0f / SAMPLE_RATE;
             step_timer += dt;
             if (step_timer >= tempo) {
                 step_timer -= tempo;
-                step = (step + 1) & 15;
+                step = (step + 1) & 63;
             }
 
             float note_env = 1.0f - (step_timer / tempo);
             float fm = OST_MELODY[reg][step];
-            float fb = OST_BASS[reg][step >> 1];
+            float fb = OST_BASS[reg][(step >> 2) & 15];
 
+            /* Softer, pleasant OST volume (~45% lower than v4) */
             float mix = 0.0f;
             if (fm > 1.0f) {
                 phase_m += fm * dt;
                 if (phase_m >= 1.0f) phase_m -= 1.0f;
-                /* Warm acoustic-like triangle + sine blend */
                 float tri = (phase_m < 0.5f) ? (4.0f * phase_m - 1.0f) : (3.0f - 4.0f * phase_m);
-                mix += tri * 0.14f * note_env;
+                mix += tri * 0.075f * note_env;
             }
             if (fb > 1.0f) {
                 phase_b += fb * dt;
                 if (phase_b >= 1.0f) phase_b -= 1.0f;
-                float sq = (phase_b < 0.5f) ? 1.0f : -1.0f;
-                mix += sq * 0.07f * (0.4f + 0.6f * note_env);
+                float tri_b = (phase_b < 0.5f) ? (4.0f * phase_b - 1.0f) : (3.0f - 4.0f * phase_b);
+                mix += tri_b * 0.045f * (0.4f + 0.6f * note_env);
             }
 
-            /* SFX Layer */
+            /* Crisp SFX Layer */
             if (g_sfx_active) {
                 float st = g_sfx_time;
                 g_sfx_time += dt;
                 rng = rng * 1664525u + 1013904223u;
                 float noise = ((float)((rng >> 16) & 0xFFFF) / 32768.0f) - 1.0f;
-                float dur = (g_sfx_type == SFX_CANNON) ? 0.30f : 0.16f;
+                float dur = (g_sfx_type == SFX_CANNON) ? 0.28f : 0.15f;
                 if (st >= dur) {
                     g_sfx_active = 0;
                 } else {
@@ -97,7 +128,7 @@ static int audio_thread(SceSize args, void *argp) {
                     else if (g_sfx_type == SFX_COIN) s = sinf(6.28f * ((st < 0.07f) ? 987.0f : 1318.0f) * st) * env * 0.5f;
                     else if (g_sfx_type == SFX_TALK) s = sinf(6.28f * (380.0f + st * 400.0f) * st) * env * 0.35f;
                     else s = (noise * 0.5f + sinf(6.28f * 180.0f * st) * 0.4f) * env;
-                    mix += s * 0.42f;
+                    mix += s * 0.36f;
                 }
             }
 

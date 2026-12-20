@@ -31,6 +31,7 @@ static void *g_zbp  = (void *)(BUF_WIDTH * SCR_HEIGHT * 8);
 
 static uint32_t __attribute__((aligned(16))) g_textures[TEX_COUNT][TEX_SZ * TEX_SZ];
 static Vec3f g_cam_eye, g_cam_fwd, g_cam_right, g_cam_up;
+static int g_bound_tex = -2;
 
 static const uint8_t FONT5X7[64][5] = {
     {0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x5F,0x00,0x00},{0x00,0x07,0x00,0x07,0x00},{0x14,0x7F,0x14,0x7F,0x14},
@@ -136,7 +137,7 @@ void gfx_init(void) {
     sceGuFrontFace(GU_CW);
     sceGuShadeModel(GU_SMOOTH);
     sceGuDisable(GU_CULL_FACE);
-    sceGuDisable(GU_TEXTURE_2D);
+    sceGuDisable(GU_TEXTURE_2D); g_bound_tex = -1;
     sceGuEnable(GU_CLIP_PLANES);
     sceGuFinish();
     sceGuSync(0, 0);
@@ -155,7 +156,7 @@ void gfx_begin_frame(uint32_t sky_color) {
     sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
     sceGuEnable(GU_DEPTH_TEST);
     sceGuDisable(GU_BLEND);
-    sceGuDisable(GU_TEXTURE_2D);
+    sceGuDisable(GU_TEXTURE_2D); g_bound_tex = -1;
 
     sceGumMatrixMode(GU_PROJECTION);
     sceGumLoadIdentity();
@@ -217,16 +218,19 @@ bool gfx_project_to_2d(float wx, float wy, float wz, float *sx, float *sy) {
 }
 
 static void bind_texture(int tex_id) {
+    if (tex_id == g_bound_tex) return;
     if (tex_id < 0 || tex_id >= TEX_COUNT) {
         sceGuDisable(GU_TEXTURE_2D);
+        g_bound_tex = -1;
         return;
     }
-    sceGuEnable(GU_TEXTURE_2D);
+    if (g_bound_tex < 0) sceGuEnable(GU_TEXTURE_2D);
     sceGuTexMode(GU_PSM_8888, 0, 0, 0);
     sceGuTexImage(0, TEX_SZ, TEX_SZ, TEX_SZ, g_textures[tex_id]);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexWrap(GU_REPEAT, GU_REPEAT);
+    g_bound_tex = tex_id;
 }
 
 static void draw_tri_3d(Vec3f a, Vec3f b, Vec3f c, uint32_t col) {
@@ -291,7 +295,7 @@ void gfx_draw_cel_box(float cx, float cy, float cz, float sx, float sy, float sz
         draw_tex_quad_3d(p[1], p[2], p[6], p[5], c_shd, 1.0f);
         draw_tex_quad_3d(p[2], p[3], p[7], p[6], c_lit, 1.0f);
         draw_tex_quad_3d(p[3], p[0], p[4], p[7], c_shd, 1.0f);
-        sceGuDisable(GU_TEXTURE_2D);
+        sceGuDisable(GU_TEXTURE_2D); g_bound_tex = -1;
     } else {
         draw_quad_3d(p[4], p[5], p[6], p[7], c_top);
         draw_quad_3d(p[0], p[1], p[5], p[4], c_lit);
@@ -341,7 +345,7 @@ void gfx_draw_textured_ground(float cx, float cz, float half_size, float y, int 
         }
     }
     sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, idx, 0, v);
-    sceGuDisable(GU_TEXTURE_2D);
+    sceGuDisable(GU_TEXTURE_2D); g_bound_tex = -1;
 }
 
 void gfx_draw_ocean(float center_x, float center_z, RegionId reg, float time_sec) {
@@ -349,8 +353,8 @@ void gfx_draw_ocean(float center_x, float center_z, RegionId reg, float time_sec
         COL_RGB(34, 162, 184), COL_RGB(32, 112, 178), COL_RGB(34, 132, 130), COL_RGB(64, 68, 102)
     };
     bind_texture(TEX_WATER);
-    const int N = 12;
-    float step = 70.0f;
+    const int N = 8;
+    float step = 95.0f;
     float span = step * (float)N;
     float x0 = center_x - span * 0.5f;
     float z0 = center_z - span * 0.5f;
@@ -375,7 +379,7 @@ void gfx_draw_ocean(float center_x, float center_z, RegionId reg, float time_sec
         }
     }
     sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, idx, 0, v);
-    sceGuDisable(GU_TEXTURE_2D);
+    sceGuDisable(GU_TEXTURE_2D); g_bound_tex = -1;
 }
 
 void gfx_draw_ship(float wx, float wz, float yaw, float scale, uint32_t hull_col, uint32_t sail_col,
@@ -426,7 +430,7 @@ void gfx_draw_ship(float wx, float wz, float yaw, float scale, uint32_t hull_col
         Vec3f s4 = vadd(base, rot_y((Vec3f){ox + 3.4f * scale, hgt + 5.0f * scale,  -sw}, yaw));
         bind_texture(TEX_SAIL);
         draw_tex_quad_3d(s1, s2, s3, s4, final_sail, 1.0f);
-        sceGuDisable(GU_TEXTURE_2D);
+        sceGuDisable(GU_TEXTURE_2D); g_bound_tex = -1;
     }
 }
 
@@ -459,7 +463,7 @@ void gfx_draw_house(float wx, float wy, float wz, float yaw, uint32_t wall_tint,
         rv[k++] = (GuTexVert){0.5f, 0.0f, rc, peak.x, peak.y, peak.z};
     }
     sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 12, 0, rv);
-    sceGuDisable(GU_TEXTURE_2D);
+    sceGuDisable(GU_TEXTURE_2D); g_bound_tex = -1;
 }
 
 void gfx_draw_palm(float wx, float wy, float wz) {
@@ -474,17 +478,28 @@ void gfx_draw_palm(float wx, float wy, float wz) {
     }
 }
 
-void gfx_draw_grass_tuft(float wx, float wy, float wz, float sway) {
-    uint32_t g1 = COL_RGB(72, 168, 58);
-    uint32_t g2 = COL_RGB(52, 134, 42);
-    Vec3f b1 = {wx - 1.8f, wy, wz};
-    Vec3f b2 = {wx + 1.8f, wy, wz};
-    Vec3f t1 = {wx + sway, wy + 4.2f, wz};
-    Vec3f b3 = {wx, wy, wz - 1.8f};
-    Vec3f b4 = {wx, wy, wz + 1.8f};
-    Vec3f t2 = {wx + sway * 0.7f, wy + 3.8f, wz};
-    draw_tri_3d(b1, b2, t1, g1);
-    draw_tri_3d(b3, b4, t2, g2);
+void gfx_draw_grass_field(uint32_t seed, float time_sec) {
+    const int COUNT = 20;
+    GuVert *v = (GuVert *)sceGuGetMemory(COUNT * 6 * sizeof(GuVert));
+    int k = 0;
+    uint32_t rng = seed;
+    uint32_t g1 = COL_RGB(74, 172, 58);
+    uint32_t g2 = COL_RGB(54, 136, 44);
+    for (int i = 0; i < COUNT; i++) {
+        rng = rng * 1664525u + 1013904223u;
+        float gx = (float)((int)((rng >> 16) % 146) - 73);
+        rng = rng * 1664525u + 1013904223u;
+        float gz = (float)((int)((rng >> 16) % 146) - 73);
+        float sway = sinf(time_sec * 2.2f + (float)i) * 0.55f;
+        v[k++] = (GuVert){g1, gx - 1.8f, 0.65f, gz};
+        v[k++] = (GuVert){g1, gx + 1.8f, 0.65f, gz};
+        v[k++] = (GuVert){g1, gx + sway, 4.65f, gz};
+        v[k++] = (GuVert){g2, gx, 0.65f, gz - 1.8f};
+        v[k++] = (GuVert){g2, gx, 0.65f, gz + 1.8f};
+        v[k++] = (GuVert){g2, gx + sway * 0.7f, 4.35f, gz};
+    }
+    bind_texture(-1);
+    sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, k, 0, v);
 }
 
 void gfx_draw_island(const Island *isl, float cam_x, float cam_z) {
@@ -538,7 +553,9 @@ void gfx_draw_island(const Island *isl, float cam_x, float cam_z) {
 void gfx_draw_humanoid(float wx, float wy, float wz, float yaw, float walk_phase,
                        uint32_t skin, uint32_t coat, uint32_t hat,
                        int sword_tier, int gun_tier, int outfit_tier,
-                       float swing_anim, bool is_ranged, bool is_merchant, int held_tool) {
+                       float swing_anim, bool is_ranged, NpcRole role, int held_tool) {
+    bool is_merchant = (role == NPC_ROLE_MERCHANT);
+    bool is_friendly = (role != NPC_ROLE_ENEMY);
     Vec3f base = {wx, wy, wz};
     float leg_swing = sinf(walk_phase) * 2.2f;
     float arm_swing = -leg_swing;
@@ -548,13 +565,13 @@ void gfx_draw_humanoid(float wx, float wy, float wz, float yaw, float walk_phase
     /* Boots + Legs */
     Vec3f lb = vadd(base, rot_y((Vec3f){ leg_swing * 1.1f, 0.8f, -1.3f}, yaw));
     Vec3f rb = vadd(base, rot_y((Vec3f){-leg_swing * 1.1f, 0.8f,  1.3f}, yaw));
-    gfx_draw_cel_box(lb.x, lb.y, lb.z, 2.2f, 1.6f, 1.7f, yaw, boots, -1, true);
-    gfx_draw_cel_box(rb.x, rb.y, rb.z, 2.2f, 1.6f, 1.7f, yaw, boots, -1, true);
+    gfx_draw_cel_box(lb.x, lb.y, lb.z, 2.2f, 1.6f, 1.7f, yaw, boots, -1, false);
+    gfx_draw_cel_box(rb.x, rb.y, rb.z, 2.2f, 1.6f, 1.7f, yaw, boots, -1, false);
 
     Vec3f ll = vadd(base, rot_y((Vec3f){ leg_swing * 0.7f, 3.0f, -1.3f}, yaw));
     Vec3f rl = vadd(base, rot_y((Vec3f){-leg_swing * 0.7f, 3.0f,  1.3f}, yaw));
-    gfx_draw_cel_box(ll.x, ll.y, ll.z, 1.6f, 3.2f, 1.6f, yaw, pants, TEX_FABRIC, true);
-    gfx_draw_cel_box(rl.x, rl.y, rl.z, 1.6f, 3.2f, 1.6f, yaw, pants, TEX_FABRIC, true);
+    gfx_draw_cel_box(ll.x, ll.y, ll.z, 1.6f, 3.2f, 1.6f, yaw, pants, TEX_FABRIC, false);
+    gfx_draw_cel_box(rl.x, rl.y, rl.z, 1.6f, 3.2f, 1.6f, yaw, pants, TEX_FABRIC, false);
 
     /* Waist Belt + Gold Buckle */
     gfx_draw_cel_box(wx, wy + 5.0f, wz, 3.2f, 1.1f, 4.4f, yaw, COL_RGB(42, 28, 18), -1, true);
@@ -562,7 +579,11 @@ void gfx_draw_humanoid(float wx, float wy, float wz, float yaw, float walk_phase
     gfx_draw_cel_box(bkl.x, bkl.y, bkl.z, 0.5f, 1.0f, 1.2f, yaw, COL_RGB(245, 205, 65), -1, false);
 
     /* Humanoid Tapered Torso (Textured Fabric Coat) */
-    uint32_t final_coat = is_merchant ? COL_RGB(215, 165, 38) : coat;
+    uint32_t final_coat = coat;
+    if (role == NPC_ROLE_MERCHANT) final_coat = COL_RGB(220, 170, 38);
+    else if (role == NPC_ROLE_OLD_CAPTAIN) final_coat = COL_RGB(145, 125, 102);
+    else if (role == NPC_ROLE_GENERAL) final_coat = COL_RGB(28, 56, 148);
+    else if (role == NPC_ROLE_CREW_BASE) final_coat = COL_RGB(46, 138, 82);
     gfx_draw_cel_box(wx, wy + 7.6f, wz, 3.4f, 4.4f, 4.8f, yaw, final_coat, TEX_FABRIC, true);
 
     if (outfit_tier >= 1 || is_merchant) {
@@ -572,16 +593,16 @@ void gfx_draw_humanoid(float wx, float wy, float wz, float yaw, float walk_phase
 
     /* Left Arm + Hand */
     Vec3f la = vadd(base, rot_y((Vec3f){arm_swing * 0.7f, 7.6f, -3.2f}, yaw));
-    gfx_draw_cel_box(la.x, la.y, la.z, 1.4f, 3.8f, 1.4f, yaw, final_coat, TEX_FABRIC, true);
+    gfx_draw_cel_box(la.x, la.y, la.z, 1.4f, 3.8f, 1.4f, yaw, final_coat, TEX_FABRIC, false);
     gfx_draw_cel_box(la.x, la.y - 2.2f, la.z, 1.2f, 1.1f, 1.2f, yaw, skin, -1, false);
 
     /* Right Arm + Hand + Active Tool / Weapon */
     float sw_fwd = (swing_anim > 0.0f) ? (3.5f * sinf(swing_anim * 14.0f)) : (arm_swing * 0.7f);
     Vec3f ra = vadd(base, rot_y((Vec3f){sw_fwd, 7.6f, 3.2f}, yaw));
-    gfx_draw_cel_box(ra.x, ra.y, ra.z, 1.4f, 3.8f, 1.4f, yaw, final_coat, TEX_FABRIC, true);
+    gfx_draw_cel_box(ra.x, ra.y, ra.z, 1.4f, 3.8f, 1.4f, yaw, final_coat, TEX_FABRIC, false);
     gfx_draw_cel_box(ra.x, ra.y - 2.2f, ra.z, 1.2f, 1.1f, 1.2f, yaw, skin, -1, false);
 
-    if (!is_merchant) {
+    if (!is_friendly) {
         if (is_ranged || held_tool == TOOL_GUN) {
             float gun_len = 4.2f + gun_tier * 1.2f;
             uint32_t gcol = (gun_tier >= 2) ? COL_RGB(210, 175, 65) : COL_RGB(68, 72, 82);
@@ -633,7 +654,7 @@ void gfx_draw_humanoid(float wx, float wy, float wz, float yaw, float walk_phase
 
 void gfx_begin_2d(void) {
     sceGuDisable(GU_DEPTH_TEST);
-    sceGuDisable(GU_TEXTURE_2D);
+    sceGuDisable(GU_TEXTURE_2D); g_bound_tex = -1;
     sceGuEnable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
 }

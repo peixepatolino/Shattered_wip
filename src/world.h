@@ -15,7 +15,7 @@ bool world_load_game(void);
 bool world_has_save(void);
 RegionId world_get_region(float x, float y);
 const char *world_region_name(RegionId r);
-const char *world_story_objective(int chapter);
+void world_story_objective(char *out_buf, int buf_sz);
 void world_add_xp(int amount);
 int world_calc_enemy_level(int base_danger);
 void world_mark_island_attacked(int isl_id);

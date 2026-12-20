@@ -38,16 +38,17 @@ typedef enum {
 } GeoType;
 
 typedef enum {
-    REGION_NW = 0, /* Emerald Shallows */
-    REGION_NE = 1, /* Sovereign Strait */
-    REGION_SW = 2, /* Shattered Shoals */
-    REGION_SE = 3  /* The Ashen Maw */
+    REGION_NW = 0,
+    REGION_NE = 1,
+    REGION_SW = 2,
+    REGION_SE = 3
 } RegionId;
 
 typedef enum {
     FACTION_PIRATE = 0,
     FACTION_CORSAIR = 1,
-    FACTION_MARINE = 2
+    FACTION_MARINE = 2,
+    FACTION_GHOST = 3
 } FactionType;
 
 typedef enum {
@@ -57,6 +58,14 @@ typedef enum {
     TOOL_HAMMER = 3,
     TOOL_COUNT = 4
 } ToolType;
+
+typedef enum {
+    NPC_ROLE_ENEMY = 0,
+    NPC_ROLE_MERCHANT = 1,
+    NPC_ROLE_OLD_CAPTAIN = 2,
+    NPC_ROLE_GENERAL = 3,
+    NPC_ROLE_CREW_BASE = 4
+} NpcRole;
 
 typedef enum {
     STATE_TITLE = 0,
@@ -123,6 +132,7 @@ typedef struct {
     int hp, max_hp;
     int ship_hp, ship_max_hp;
     int gold;
+    int total_gold_looted;
     int unsold_booty;
     int bounty;
     bool is_corsair;
@@ -134,7 +144,7 @@ typedef struct {
     int skill_swashbuckler;
     int skill_infamy;
 
-    int ship_class;
+    int ship_class; /* 0: Sloop, 1: Brigantine, 2: Galleon, 3: Secret 8-Cannon Corsair Ship */
     int sword_tier;
     int gun_tier;
     int outfit_tier;
@@ -144,8 +154,16 @@ typedef struct {
     int upg_cannons;
     int upg_weapons;
 
-    int story_chapter;
-    int compass_shards;
+    /* Blended 10-Mission Story Mode */
+    int story_step;           /* 0..10 */
+    int general_island;       /* Random NE/major island for General */
+    int mchearty_island;      /* Island for McHearty's treasure */
+    int frag_islands[4];      /* 0:NE, 1:NW, 2:SE, 3:SW */
+    bool frag_found[4];
+    int secret_island;        /* Island for completed tablet treasure */
+    bool raided_a_village;
+    bool secret_ship_unlocked;
+
     int home_base_island;
     int last_attacked_island;
     int active_tool;
@@ -186,7 +204,7 @@ typedef struct {
     float swing_anim;
     bool is_guard;
     bool is_ranged;
-    bool is_merchant; /* Dedicated Shopkeeper NPC on Major Islands */
+    NpcRole role;
     int dialog_id;
 } LandFoe;
 
@@ -201,7 +219,7 @@ typedef struct {
     SideQuest quests[MAX_SIDEQUESTS];
 } SaveFileData;
 
-#define SAVE_MAGIC 0x53523430 /* 'SR40' */
-#define SAVE_VERSION 4
+#define SAVE_MAGIC 0x53523530 /* 'SR50' */
+#define SAVE_VERSION 5
 
 #endif

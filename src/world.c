@@ -35,7 +35,7 @@ static void set_island(int idx, const char *name, bool is_major, RegionId reg,
 void world_init_islands(void) {
     set_island(0, "Port Crescent",     true, REGION_NW, GEO_CRESCENT_BAY,    360,  360, 74, 1, false, "Haven Docks");
     set_island(1, "Emerald Atoll",     true, REGION_NW, GEO_RING_ATOLL,      730,  690, 70, 2, false, "Coral Hamlet");
-    set_island(2, "Sovereign Crown",   true, REGION_NE, GEO_TWIN_PENINSULAS, 1360, 340, 76, 3, true,  "Fort Crown");
+    set_island(2, "Sovereign Crown",   true, REGION_NE, GEO_TWIN_PENINSULAS, 1360, 340, 76, 3, true,  "Capital do Reino");
     set_island(3, "Admiralty Strait",  true, REGION_NE, GEO_SPLIT_STRAIT,    1680, 720, 72, 4, true,  "Garrison Quay");
     set_island(4, "Smuggler's Hook",   true, REGION_SW, GEO_HOOK_SPIT,       350,  1320, 72, 3, false, "Bilge Village");
     set_island(5, "Shattered Keys",    true, REGION_SW, GEO_ARCHIPELAGO,     740,  1640, 76, 4, false, "Reef Town");
@@ -69,10 +69,10 @@ void world_init_islands(void) {
 
 void world_refresh_quests(void) {
     static const char *q_titles[4] = {
-        "Sink Rival Ships",
-        "Hunt Buried Booty",
-        "Raid Island Village",
-        "Deliver Smuggler Crate"
+        "Afundar Navios Rivais",
+        "Desenterrar Tesouro",
+        "Saquear Vila de Ilha",
+        "Entregar Carga"
     };
     for (int i = 0; i < MAX_SIDEQUESTS; i++) {
         if (!g_quests[i].active || g_quests[i].completed) {
@@ -99,7 +99,7 @@ void world_new_game(void) {
     g_player.ship_x = 360.0f;
     g_player.ship_y = 465.0f;
     g_player.ship_angle = -1.57f;
-    g_player.docked_island = -1;
+    g_player.docked_island = 0; /* Starts ON FOOT on Port Crescent! */
     g_player.home_base_island = -1;
     g_player.last_attacked_island = -1;
 
@@ -115,14 +115,21 @@ void world_new_game(void) {
     g_player.upg_cannons = 1;
     g_player.upg_weapons = 1;
 
-    int treasure_islands[4] = { 1, 9, 18, 23 };
-    for (int i = 0; i < 4; i++) {
-        g_buried[i].active = true;
-        g_buried[i].island_id = treasure_islands[i];
-        g_buried[i].x = (float)(i * 20 - 30);
-        g_buried[i].y = (float)((i % 2) ? 25 : -25);
-        g_buried[i].value = 150 + i * 90;
-    }
+    /* Assign story islands (randomized per region for the 4 fragments!) */
+    g_player.story_step = 0;
+    g_player.general_island = (rand() % 2 == 0) ? 2 : 3; /* Sovereign Crown or Admiralty Strait */
+    g_player.mchearty_island = 1; /* Emerald Atoll */
+    g_player.frag_islands[0] = 13 + (rand() % 5); /* Random NE island */
+    g_player.frag_islands[1] = 8  + (rand() % 5); /* Random NW island */
+    g_player.frag_islands[2] = 23 + (rand() % 5); /* Random SE island */
+    g_player.frag_islands[3] = 18 + (rand() % 5); /* Random SW island */
+    g_player.secret_island   = 0; /* Hidden secret back on Port Crescent! */
+
+    /* Seed McHearty's buried treasure + 3 bonus chests */
+    g_buried[0].active = true; g_buried[0].island_id = g_player.mchearty_island; g_buried[0].x = -20; g_buried[0].y = -15; g_buried[0].value = 250;
+    g_buried[1].active = true; g_buried[1].island_id = 9;  g_buried[1].x =  22; g_buried[1].y =  18; g_buried[1].value = 180;
+    g_buried[2].active = true; g_buried[2].island_id = 18; g_buried[2].x = -24; g_buried[2].y =  20; g_buried[2].value = 260;
+    g_buried[3].active = true; g_buried[3].island_id = 23; g_buried[3].x =  18; g_buried[3].y = -24; g_buried[3].value = 340;
 
     world_refresh_quests();
 }
@@ -192,14 +199,53 @@ const char *world_region_name(RegionId r) {
     }
 }
 
-const char *world_story_objective(int chapter) {
-    switch (chapter) {
-        case 0: return "CH 1: SAIL TO EMERALD ATOLL (NW) FOR SHARD 1";
-        case 1: return "CH 2: VISIT SOVEREIGN CROWN (NE) FOR SHARD 2";
-        case 2: return "CH 3: RAID SMUGGLER'S HOOK (SW) FOR SHARD 3";
-        case 3: return "CH 4: LAND ON CINDER PENINSULA (SE) FOR SHARD 4";
-        case 4: return "CH 5: SINK DREAD SOVEREIGN AT CALDERA OF DREAD";
-        default: return "STORY COMPLETE! RULE THE SHATTERED REACHES!";
+void world_story_objective(char *out_buf, int buf_sz) {
+    switch (g_player.story_step) {
+        case 0:
+            snprintf(out_buf, (size_t)buf_sz, "M1: FALE COM O VELHO CAPITAO [O] E ASSUMA A CHALUPA [^]");
+            break;
+        case 1:
+            snprintf(out_buf, (size_t)buf_sz, "M2: VA ATE %s E FALE COM O GENERAL DA MARINHA",
+                     g_islands[g_player.general_island].name);
+            break;
+        case 2:
+            snprintf(out_buf, (size_t)buf_sz, "M3: SAQUEIE UMA VILA E JUNTE 1000 OURO (%d/1000)",
+                     g_player.total_gold_looted);
+            break;
+        case 3:
+            snprintf(out_buf, (size_t)buf_sz, "M4: MONTE UMA BASE PIRATA NUMA ILHA PEQUENA (300G)");
+            break;
+        case 4:
+            snprintf(out_buf, (size_t)buf_sz, "M5: COMPRE UM BARCO MAIOR (BRIGANTINE/GALEAO) NO PORTO");
+            break;
+        case 5:
+            snprintf(out_buf, (size_t)buf_sz, "M6: VERIFIQUE O TESOURO DE MCHEARTY EM %s",
+                     g_islands[g_player.mchearty_island].name);
+            break;
+        case 6: {
+            int f = (g_player.frag_found[0]?1:0) + (g_player.frag_found[1]?1:0)
+                  + (g_player.frag_found[2]?1:0) + (g_player.frag_found[3]?1:0);
+            snprintf(out_buf, (size_t)buf_sz, "M7: ACHE OS 4 FRAGMENTOS (%d/4): NE:%s NW:%s SE:%s SW:%s",
+                     f,
+                     g_player.frag_found[0] ? "OK" : g_islands[g_player.frag_islands[0]].name,
+                     g_player.frag_found[1] ? "OK" : g_islands[g_player.frag_islands[1]].name,
+                     g_player.frag_found[2] ? "OK" : g_islands[g_player.frag_islands[2]].name,
+                     g_player.frag_found[3] ? "OK" : g_islands[g_player.frag_islands[3]].name);
+            break;
+        }
+        case 7:
+            snprintf(out_buf, (size_t)buf_sz, "M8: TABUA COMPLETA! RECUPERE O TESOURO SECRETO EM %s",
+                     g_islands[g_player.secret_island].name);
+            break;
+        case 8:
+            snprintf(out_buf, (size_t)buf_sz, "M9: DERROTE O NAVIO FANTASMA NO MAR E VIRE REI DOS PIRATAS!");
+            break;
+        case 9:
+            snprintf(out_buf, (size_t)buf_sz, "M10: VA A CAPITAL (SOVEREIGN CROWN), PAGUE E VIRE CORSARIO!");
+            break;
+        default:
+            snprintf(out_buf, (size_t)buf_sz, "CORSARIO! NAVIO SECRETO 8 CANHOES ATIVO! CACE PIRATAS!");
+            break;
     }
 }
 
@@ -217,7 +263,6 @@ void world_add_xp(int amount) {
     }
 }
 
-/* Enemies scale with BOTH player level AND gear upgrades, capped at Level 20! */
 int world_calc_enemy_level(int base_danger) {
     int gear_bonus = g_player.sword_tier * 2 + g_player.gun_tier * 2 + g_player.outfit_tier
                    + g_player.ship_class * 2 + (g_player.upg_weapons - 1)
@@ -228,7 +273,6 @@ int world_calc_enemy_level(int base_danger) {
     return lv;
 }
 
-/* Anti-Exploit Cooldown: Attacking a DIFFERENT island resets previously cleared islands */
 void world_mark_island_attacked(int isl_id) {
     if (isl_id < 0 || isl_id >= MAX_ISLANDS) return;
     if (g_player.last_attacked_island != isl_id) {
